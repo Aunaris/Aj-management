@@ -95,6 +95,7 @@ const CONFIG = {
   ROLES: { admin: 'อาจารย์ผู้สอนหลัก', teacher: 'อาจารย์ผู้สอน', student: 'นักศึกษา' },
   DAYS: ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'],
   SESSION_STATUS: { scheduled: 'ยังไม่เปิด', open: 'กำลังเช็คชื่อ', closed: 'ปิดเช็คชื่อแล้ว', cancelled: 'งดสอน' },
+  FILE_SHARING: { private: 'เฉพาะอาจารย์ผู้สอนหลัก (เจ้าของไฟล์)', link: 'ทุกคนที่มีลิงก์ดูได้ (อาจารย์ร่วม/นักศึกษาเปิดดูวิดีโอได้)' },
   CHECKIN_AUTH: { password: 'รหัสนักศึกษา + รหัสผ่านของตนเอง (ป้องกันเช็คชื่อแทนกัน)', code: 'รหัสนักศึกษาอย่างเดียว' },
   RISK_FLAGS: { new_device: 'ใช้อุปกรณ์ต่างจากที่เคยเช็คชื่อ', shared_device: 'อุปกรณ์นี้เคยใช้เช็คชื่อให้นักศึกษาคนอื่น' },
   ATTENDANCE_STATUS: { present: 'มาเรียน', late: 'สาย', absent: 'ขาด', excused: 'ลา' },
@@ -104,7 +105,8 @@ const CONFIG = {
   USER_STATUS: { active: 'ใช้งาน', inactive: 'ปิดใช้งาน' },
   FOLDERS: { submissions: 'Submissions', exports: 'Exports', backups: 'Backups' },
 
-  NUMERIC_FIELDS: ['meetingDay', 'week', 'maxScore', 'score', 'version', 'size'],
+  NUMERIC_FIELDS: ['meetingDay', 'week', 'maxScore', 'score', 'version', 'size', 'maxGroupSize'],
+  UPLOAD_CHUNK_BYTES: 8 * 1024 * 1024,
 
   SHEETS: {
     Settings: ['key', 'value', 'updatedAt'],
@@ -113,8 +115,9 @@ const CONFIG = {
     Students: ['id', 'studentCode', 'fullName', 'sectionCode', 'program', 'faculty', 'email', 'password', 'mustChange', 'status', 'lastLoginAt', 'createdAt', 'updatedAt'],
     Sessions: ['id', 'sectionCode', 'week', 'sessionDate', 'startTime', 'endTime', 'room', 'title', 'clo', 'status', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'],
     Attendance: ['id', 'sessionId', 'studentCode', 'status', 'checkinAt', 'method', 'deviceHash', 'note', 'updatedBy', 'updatedAt', 'flags'],
-    Assignments: ['id', 'code', 'title', 'description', 'categoryCode', 'maxScore', 'sectionScope', 'dueAt', 'sectionDue', 'submissionMode', 'allowLate', 'status', 'createdBy', 'createdAt', 'updatedAt'],
-    Submissions: ['id', 'assignmentId', 'studentCode', 'version', 'submittedAt', 'isLate', 'fileIds', 'links', 'note', 'createdAt'],
+    Assignments: ['id', 'code', 'title', 'description', 'categoryCode', 'maxScore', 'sectionScope', 'dueAt', 'sectionDue', 'submissionMode', 'allowLate', 'status', 'createdBy', 'createdAt', 'updatedAt', 'groupWork', 'maxGroupSize'],
+    Submissions: ['id', 'assignmentId', 'studentCode', 'version', 'submittedAt', 'isLate', 'fileIds', 'links', 'note', 'createdAt', 'members'],
+    Comments: ['id', 'submissionId', 'assignmentId', 'authorRole', 'author', 'authorName', 'message', 'createdAt'],
     Grades: ['id', 'assignmentId', 'studentCode', 'score', 'feedback', 'status', 'gradedBy', 'gradedAt', 'publishedAt'],
     Files: ['id', 'name', 'mimeType', 'size', 'driveId', 'url', 'submissionId', 'assignmentId', 'studentCode', 'createdAt'],
     AuditLog: ['timestamp', 'username', 'action', 'entity', 'entityId', 'detail']
@@ -130,6 +133,8 @@ const CONFIG = {
     deviceLock: 'on',
     checkinAuth: 'password',
     maxUploadMB: '20',
+    maxVideoMB: '500',
+    fileSharing: 'private',
     backupRetention: '30',
     dailyBackup: 'off'
   }
@@ -165,7 +170,7 @@ function setupSystem() {
 }
 
 function ensureSetup_() {
-  if (CacheService.getScriptCache().get('setup:v2')) return;
+  if (CacheService.getScriptCache().get('setup:v3')) return;
   runSetup_();
 }
 
@@ -177,7 +182,7 @@ function runSetup_() {
     ensureDefaultSections_();
     Object.keys(CONFIG.FOLDERS).forEach(function (key) { subFolder_(key); });
   });
-  CacheService.getScriptCache().put('setup:v2', '1', 21600);
+  CacheService.getScriptCache().put('setup:v3', '1', 21600);
 }
 
 function assertConfigured_() {
@@ -251,7 +256,7 @@ const SESSION_EXPIRED_MSG = 'เซสชันหมดอายุ กรุ�
 
 function createSession_(kind, id) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  CacheService.getScriptCache().put('sess:' + token, JSON.stringify({ kind: kind, id: id }), CONFIG.SESSION_TTL_SECONDS);
+  CacheService.getScriptCache().put('sess:' + token, JSON.stringify({ kind: kind, id: id, t: Date.now() }), CONFIG.SESSION_TTL_SECONDS);
   return token;
 }
 
@@ -276,7 +281,7 @@ function auth_(token, roles, allowMustChange) {
   }
   if (roles && roles.indexOf(user.role) < 0) throw appError_('คุณไม่มีสิทธิ์ใช้งานส่วนนี้');
   if (user.role === 'student' && user.mustChange && !allowMustChange) throw appError_('กรุณาเปลี่ยนรหัสผ่านก่อนใช้งาน', 'MUST_CHANGE_PASSWORD');
-  cache.put('sess:' + token, raw, CONFIG.SESSION_TTL_SECONDS);
+  if (!s.t || Date.now() - s.t > 30 * 60000) { s.t = Date.now(); cache.put('sess:' + token, JSON.stringify(s), CONFIG.SESSION_TTL_SECONDS); }
   return user;
 }
 
@@ -371,7 +376,7 @@ function buildBootstrap_(user) {
       days: CONFIG.DAYS, categories: CONFIG.CATEGORIES, clos: CONFIG.CLOS, sessionStatus: CONFIG.SESSION_STATUS,
       attendanceStatus: CONFIG.ATTENDANCE_STATUS, assignmentStatus: CONFIG.ASSIGNMENT_STATUS, submissionMode: CONFIG.SUBMISSION_MODE,
       gradeStatus: CONFIG.GRADE_STATUS, roles: CONFIG.ROLES, userStatus: CONFIG.USER_STATUS, minPasswordLength: CONFIG.MIN_PASSWORD_LENGTH,
-      qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS
+      qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS, fileSharing: CONFIG.FILE_SHARING, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES
     }
   };
   if (user.role === 'student') {
@@ -1089,7 +1094,8 @@ function assignmentView_(a) {
     id: a.id, code: a.code, title: a.title, description: a.description, categoryCode: a.categoryCode, categoryName: cat ? cat.name : '', clo: cat ? cat.clo : '',
     maxScore: a.maxScore, sectionScope: a.sectionScope, sections: scopeList_(a.sectionScope), dueAt: a.dueAt, sectionDue: parseJson_(a.sectionDue, {}),
     submissionMode: a.submissionMode, submissionModeLabel: CONFIG.SUBMISSION_MODE[a.submissionMode] || a.submissionMode, allowLate: a.allowLate === '1',
-    status: a.status, statusLabel: CONFIG.ASSIGNMENT_STATUS[a.status] || a.status, createdBy: a.createdBy, createdAt: a.createdAt, updatedAt: a.updatedAt
+    status: a.status, statusLabel: CONFIG.ASSIGNMENT_STATUS[a.status] || a.status, createdBy: a.createdBy, createdAt: a.createdAt, updatedAt: a.updatedAt,
+    groupWork: a.groupWork === '1', maxGroupSize: a.groupWork === '1' ? (a.maxGroupSize || 5) : 1
   };
 }
 
@@ -1134,8 +1140,10 @@ function saveAssignment(token, data) {
       dueAt: dateTime_(d.dueAt, 'กำหนดส่ง', false),
       submissionMode: oneOf_(d.submissionMode || 'online', CONFIG.SUBMISSION_MODE, 'วิธีส่งงาน'),
       allowLate: d.allowLate ? '1' : '0',
-      status: oneOf_(d.status || 'draft', CONFIG.ASSIGNMENT_STATUS, 'สถานะ')
+      status: oneOf_(d.status || 'draft', CONFIG.ASSIGNMENT_STATUS, 'สถานะ'),
+      groupWork: d.groupWork ? '1' : '0'
     };
+    input.maxGroupSize = input.groupWork === '1' ? intRange_(d.maxGroupSize === undefined || d.maxGroupSize === '' ? 5 : d.maxGroupSize, 2, 20, 'จำนวนสมาชิกสูงสุดต่อกลุ่ม') : 1;
     if (!/^[A-Z0-9_-]{1,20}$/.test(input.code)) throw appError_('รหัสงานใช้ได้เฉพาะ A–Z 0–9 _ -');
     const cat = categoryOf_(input.categoryCode);
     if (!cat) throw appError_('หมวดคะแนนไม่ถูกต้อง');
@@ -1208,40 +1216,229 @@ function submitAssignment(token, data) {
     const links = String(d.links || '').split(/\s+/).map(function (x) { return x.trim(); }).filter(String);
     if (links.length > 10) throw appError_('แนบลิงก์ได้ไม่เกิน 10 ลิงก์');
     links.forEach(function (l) { if (!/^https:\/\/[^\s<>"']{4,500}$/.test(l)) throw appError_('ลิงก์ต้องขึ้นต้นด้วย https:// : ' + l.slice(0, 60)); });
-    const files = (d.files || []).slice(0, 11);
-    if (files.length > 10) throw appError_('แนบไฟล์ได้ไม่เกิน 10 ไฟล์');
+    const files = (d.files || []).slice(0, 21);
+    const stagedIds = (d.uploadedFileIds || []).map(function (x) { return str_(x, 40); }).filter(String);
+    if (files.length + stagedIds.length > 20) throw appError_('แนบไฟล์ได้ไม่เกิน 20 ไฟล์');
     const uploads = files.map(validateUpload_);
     const total = uploads.reduce(function (t, f) { return t + f.size; }, 0);
-    if (total > maxUploadBytes_()) throw appError_('ไฟล์รวมกันเกิน ' + publicSettings_().maxUploadMB + ' MB');
-    if (!links.length && !uploads.length) throw appError_('กรุณาแนบไฟล์หรือลิงก์อย่างน้อย 1 รายการ');
+    if (total > maxUploadBytes_()) throw appError_('ไฟล์รวมกันเกิน ' + publicSettings_().maxUploadMB + ' MB (วิดีโอ/ไฟล์ใหญ่ระบบจะอัปโหลดแยกให้อัตโนมัติ)');
+    if (!links.length && !uploads.length && !stagedIds.length) throw appError_('กรุณาแนบไฟล์ วิดีโอ ภาพ หรือลิงก์อย่างน้อย 1 รายการ');
     const note = str_(d.note, 1000);
+    const wanted = (d.members || []).map(function (x) { return str_(x, 20); }).filter(String);
     return withLock_(function () {
       const a = findById_('Assignments', d.assignmentId);
-      if (!a || a.status === 'draft' || !appliesTo_(a, user.sectionCode)) throw appError_('ไม่พบงานนี้');
-      if (a.status === 'closed') throw appError_('งานนี้ปิดรับแล้ว');
-      if (a.submissionMode !== 'online') throw appError_('งานนี้ไม่ได้ส่งออนไลน์');
+      assertSubmittable_(a, user);
       const due = dueFor_(a, user.sectionCode);
       const late = !!due && nowLocal_() > due;
-      if (late && a.allowLate !== '1') throw appError_('เลยกำหนดส่งแล้ว (' + due.replace('T', ' ') + ') และงานนี้ไม่รับงานล่าช้า');
-      const grade = readTable_('Grades').rows.filter(function (g) { return g.assignmentId === a.id && g.studentCode === user.studentCode; })[0];
-      if (grade && grade.status === 'published') throw appError_('งานนี้ได้รับคะแนนแล้ว หากต้องการส่งใหม่กรุณาติดต่ออาจารย์');
-      const prior = readTable_('Submissions').rows.filter(function (s) { return s.assignmentId === a.id && s.studentCode === user.studentCode; });
+      const allSubs = readTable_('Submissions').rows.filter(function (s) { return s.assignmentId === a.id; });
+      // สมาชิกกลุ่ม (งานกลุ่ม)
+      let members = [user.studentCode];
+      if (a.groupWork === '1') {
+        const students = indexBy_(readTable_('Students').rows, 'studentCode');
+        wanted.forEach(function (c) { if (members.indexOf(c) < 0) members.push(c); });
+        const max = a.maxGroupSize || 5;
+        if (members.length > max) throw appError_('งานนี้มีสมาชิกได้ไม่เกิน ' + max + ' คนต่อกลุ่ม');
+        members.forEach(function (c) {
+          const st = students[c];
+          if (!st || st.status !== 'active') throw appError_('ไม่พบนักศึกษารหัส ' + c);
+          if (st.sectionCode !== user.sectionCode) throw appError_(c + ' อยู่คนละกลุ่มเรียนกับคุณ');
+          if (c === user.studentCode) return;
+          const theirs = latestFor_(allSubs, c);
+          if (theirs && membersOf_(theirs).indexOf(user.studentCode) < 0) throw appError_(st.fullName + ' (' + c + ') ส่งงานนี้กับกลุ่มอื่นไปแล้ว');
+        });
+      }
+      const grades = readTable_('Grades').rows.filter(function (g) { return g.assignmentId === a.id && g.status === 'published' && members.indexOf(g.studentCode) >= 0; });
+      if (grades.length) throw appError_('งานนี้ได้รับคะแนนแล้ว หากต้องการส่งใหม่กรุณาติดต่ออาจารย์');
+      const prior = allSubs.filter(function (s) { return membersOf_(s).indexOf(user.studentCode) >= 0; });
       const version = prior.reduce(function (m, s) { return Math.max(m, s.version); }, 0) + 1;
+      // ไฟล์ที่อัปโหลดแยกไว้ก่อน (วิดีโอ/ไฟล์ใหญ่)
+      const filesTable = readTable_('Files').rows;
+      const staged = stagedIds.map(function (id) {
+        const f = filesTable.filter(function (x) { return x.id === id; })[0];
+        if (!f || f.studentCode !== user.studentCode || f.assignmentId !== a.id || f.submissionId) throw appError_('ไม่พบไฟล์ที่อัปโหลดไว้ กรุณาอัปโหลดใหม่');
+        return f;
+      });
       const subId = newId_('SUB');
-      const folder = submissionFolder_(a);
+      const folder = uploads.length ? submissionFolder_(a) : null;
       const stamp = now_();
       const fileRows = uploads.map(function (u) {
         const blob = Utilities.newBlob(Utilities.base64Decode(u.data), u.mimeType, user.studentCode + '_v' + version + '_' + u.name);
         const file = folder.createFile(blob);
+        applySharing_(file);
         return { id: newId_('FIL'), name: u.name, mimeType: u.mimeType, size: u.size, driveId: file.getId(), url: file.getUrl(), submissionId: subId, assignmentId: a.id, studentCode: user.studentCode, createdAt: stamp };
       });
       if (fileRows.length) insertRows_('Files', fileRows);
+      if (staged.length) {
+        const ids = {};
+        staged.forEach(function (f) { ids[f.id] = true; });
+        rewriteTable_('Files', readTable_('Files').rows.map(function (f) { return ids[f.id] ? Object.assign({}, f, { submissionId: subId }) : f; }));
+      }
       insertRows_('Submissions', [{
         id: subId, assignmentId: a.id, studentCode: user.studentCode, version: version, submittedAt: stamp, isLate: late ? '1' : '0',
-        fileIds: fileRows.map(function (f) { return f.id; }).join(','), links: links.join('\n'), note: note, createdAt: stamp
+        fileIds: fileRows.map(function (f) { return f.id; }).concat(staged.map(function (f) { return f.id; })).join(','), links: links.join('\n'), note: note, createdAt: stamp,
+        members: a.groupWork === '1' ? members.join(',') : ''
       }]);
-      audit_(user, 'submit', 'Submission', subId, a.code + ' v' + version + (late ? ' (ล่าช้า)' : ''));
-      return ok_({ student: studentData_(user) }, 'ส่งงาน ' + a.code + ' (ครั้งที่ ' + version + ') เรียบร้อย' + (late ? ' · ส่งล่าช้า' : ''));
+      audit_(user, 'submit', 'Submission', subId, a.code + ' v' + version + (late ? ' (ล่าช้า)' : '') + (members.length > 1 ? ' กลุ่ม: ' + members.join(',') : ''));
+      return ok_({ student: studentData_(user) }, 'ส่งงาน ' + a.code + ' (ครั้งที่ ' + version + ') เรียบร้อย' + (members.length > 1 ? ' · สมาชิก ' + members.length + ' คน' : '') + (late ? ' · ส่งล่าช้า' : ''));
+    });
+  });
+}
+
+function assertSubmittable_(a, user) {
+  if (!a || a.status === 'draft' || !appliesTo_(a, user.sectionCode)) throw appError_('ไม่พบงานนี้');
+  if (a.status === 'closed') throw appError_('งานนี้ปิดรับแล้ว');
+  if (a.submissionMode !== 'online') throw appError_('งานนี้ไม่ได้ส่งออนไลน์');
+  const due = dueFor_(a, user.sectionCode);
+  if (due && nowLocal_() > due && a.allowLate !== '1') throw appError_('เลยกำหนดส่งแล้ว (' + due.replace('T', ' ') + ') และงานนี้ไม่รับงานล่าช้า');
+}
+
+/** สมาชิกของงานที่ส่ง (งานเดี่ยว = ผู้ส่งคนเดียว) */
+function membersOf_(s) {
+  return s.members ? s.members.split(',').filter(String) : [s.studentCode];
+}
+
+/** งานที่ส่งล่าสุดที่นักศึกษาคนนี้เป็นสมาชิก */
+function latestFor_(subs, code) {
+  return subs.filter(function (s) { return membersOf_(s).indexOf(code) >= 0; })
+    .sort(function (x, y) { return String(y.submittedAt).localeCompare(String(x.submittedAt)) || y.version - x.version; })[0] || null;
+}
+
+function mediaKind_(mime, name) {
+  const m = String(mime || '').toLowerCase();
+  const n = String(name || '').toLowerCase();
+  if (/^image\//.test(m) || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/.test(n)) return 'image';
+  if (/^video\//.test(m) || /\.(mp4|mov|m4v|webm|mkv|avi|wmv|3gp)$/.test(n)) return 'video';
+  return 'file';
+}
+
+function fileView_(f) {
+  return { id: f.id, name: f.name, size: f.size, mimeType: f.mimeType, driveId: f.driveId, url: f.url, kind: mediaKind_(f.mimeType, f.name) };
+}
+
+function commentsBySubmission_() {
+  const map = {};
+  readTable_('Comments').rows.forEach(function (c) {
+    (map[c.submissionId] = map[c.submissionId] || []).push({ id: c.id, authorRole: c.authorRole, author: c.author, authorName: c.authorName, message: c.message, createdAt: c.createdAt });
+  });
+  return map;
+}
+
+function submissionView_(s, fileMap, comments, studentMap) {
+  return {
+    id: s.id, version: s.version, submittedAt: s.submittedAt, isLate: s.isLate === '1', note: s.note,
+    links: s.links ? s.links.split('\n') : [],
+    files: s.fileIds ? s.fileIds.split(',').map(function (id) { const f = fileMap[id]; return f ? fileView_(f) : null; }).filter(Boolean) : [],
+    submittedBy: s.studentCode,
+    members: membersOf_(s).map(function (c) { const st = studentMap[c]; return { studentCode: c, fullName: st ? st.fullName : c }; }),
+    comments: comments[s.id] || []
+  };
+}
+
+/* ---------- อัปโหลดวิดีโอ/ไฟล์ใหญ่แบบแบ่งส่วน (Drive resumable upload) ---------- */
+function startUpload(token, data) {
+  return handle_(function () {
+    const user = auth_(token, ['student']);
+    const d = data || {};
+    const a = findById_('Assignments', d.assignmentId);
+    assertSubmittable_(a, user);
+    const name = str_(d.name, 150).replace(/[\\/:*?"<>|]/g, '_');
+    const mime = str_(d.mimeType, 120) || 'application/octet-stream';
+    const size = Number(d.size);
+    if (!name) throw appError_('ไม่พบชื่อไฟล์');
+    if (/\.(exe|bat|cmd|com|js|vbs|ps1|sh|msi|scr)$/i.test(name)) throw appError_('ไม่อนุญาตไฟล์ประเภทนี้: ' + name);
+    const maxMb = Number(publicSettings_().maxVideoMB) || 500;
+    if (!isFinite(size) || size <= 0) throw appError_('ไฟล์ว่างเปล่า: ' + name);
+    if (size > maxMb * 1024 * 1024) throw appError_('ไฟล์ ' + name + ' ใหญ่เกิน ' + maxMb + ' MB');
+    const folder = submissionFolder_(a);
+    const res = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true', {
+      method: 'post', contentType: 'application/json; charset=UTF-8', muteHttpExceptions: true,
+      payload: JSON.stringify({ name: user.studentCode + '_' + name, parents: [folder.getId()], mimeType: mime }),
+      headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(size) }
+    });
+    const headers = res.getHeaders();
+    const url = headers.Location || headers.location;
+    if (res.getResponseCode() !== 200 || !url) {
+      console.error('startUpload ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 300));
+      throw appError_('เริ่มอัปโหลดไม่สำเร็จ กรุณาลองใหม่');
+    }
+    const uploadId = Utilities.getUuid().replace(/-/g, '');
+    CacheService.getScriptCache().put('up:' + uploadId, JSON.stringify({ url: url, size: size, offset: 0, name: name, mime: mime, studentCode: user.studentCode, assignmentId: a.id }), 21600);
+    return ok_({ uploadId: uploadId, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES });
+  });
+}
+
+function uploadChunk(token, data) {
+  return handle_(function () {
+    const user = auth_(token, ['student']);
+    const d = data || {};
+    const cache = CacheService.getScriptCache();
+    const key = 'up:' + str_(d.uploadId, 40);
+    const raw = cache.get(key);
+    if (!raw) throw appError_('การอัปโหลดหมดเวลา กรุณาเลือกไฟล์แล้วส่งใหม่');
+    const st = JSON.parse(raw);
+    if (st.studentCode !== user.studentCode) throw appError_('ไม่พบการอัปโหลดนี้');
+    if (Number(d.offset) !== st.offset) throw appError_('ลำดับข้อมูลไม่ตรงกัน กรุณาส่งใหม่');
+    const b64 = String(d.data || '');
+    if (!/^[A-Za-z0-9+/=]+$/.test(b64)) throw appError_('ข้อมูลไฟล์ไม่ถูกต้อง');
+    const bytes = Utilities.base64Decode(b64);
+    const end = st.offset + bytes.length - 1;
+    const last = end + 1 === st.size;
+    if (!bytes.length || end >= st.size || (!last && bytes.length % (256 * 1024) !== 0)) throw appError_('ขนาดข้อมูลไม่ถูกต้อง');
+    const res = UrlFetchApp.fetch(st.url, {
+      method: 'put', payload: bytes, contentType: st.mime, muteHttpExceptions: true,
+      headers: { 'Content-Range': 'bytes ' + st.offset + '-' + end + '/' + st.size }
+    });
+    const code = res.getResponseCode();
+    if (code === 308) {
+      st.offset = end + 1;
+      cache.put(key, JSON.stringify(st), 21600);
+      return ok_({ done: false, received: st.offset, size: st.size });
+    }
+    if (code !== 200 && code !== 201) {
+      console.error('uploadChunk ' + code + ' ' + res.getContentText().slice(0, 300));
+      throw appError_('อัปโหลดไม่สำเร็จ (' + code + ') กรุณาลองใหม่');
+    }
+    const driveId = JSON.parse(res.getContentText()).id;
+    const file = DriveApp.getFileById(driveId);
+    applySharing_(file);
+    cache.remove(key);
+    const rec = { id: newId_('FIL'), name: st.name, mimeType: st.mime, size: st.size, driveId: driveId, url: file.getUrl(), submissionId: '', assignmentId: st.assignmentId, studentCode: user.studentCode, createdAt: now_() };
+    withLock_(function () { insertRows_('Files', [rec]); });
+    audit_(user, 'upload', 'File', rec.id, rec.name + ' (' + Math.round(st.size / 1048576) + ' MB)');
+    return ok_({ done: true, received: st.size, size: st.size, fileId: rec.id, file: fileView_(rec) }, 'อัปโหลด ' + st.name + ' แล้ว');
+  });
+}
+
+function applySharing_(file) {
+  if (publicSettings_().fileSharing !== 'link') return;
+  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (err) { console.warn('ตั้งค่าการแชร์ไม่สำเร็จ: ' + err); }
+}
+
+/* ---------- คอมเมนต์งาน ---------- */
+function addComment(token, data) {
+  return handle_(function () {
+    const user = auth_(token, null, false);
+    const d = data || {};
+    const message = req_(str_(d.message, 2000), 'ข้อความ');
+    return withLock_(function () {
+      const sub = findById_('Submissions', d.submissionId);
+      if (!sub) throw appError_('ไม่พบงานที่ส่ง');
+      if (user.role === 'student' && membersOf_(sub).indexOf(user.studentCode) < 0) throw appError_('ไม่พบงานที่ส่ง');
+      insertRows_('Comments', [{ id: newId_('CMT'), submissionId: sub.id, assignmentId: sub.assignmentId, authorRole: user.role === 'student' ? 'student' : 'teacher', author: user.username, authorName: user.fullName, message: message, createdAt: now_() }]);
+      audit_(user, 'comment', 'Submission', sub.id, message.slice(0, 120));
+      return ok_({ submissionId: sub.id, comments: commentsBySubmission_()[sub.id] || [] }, 'ส่งความคิดเห็นแล้ว');
+    });
+  });
+}
+
+function deleteComment(token, id) {
+  return handle_(function () {
+    const user = auth_(token, null, false);
+    return withLock_(function () {
+      const c = findById_('Comments', id);
+      if (!c || (c.author !== user.username && user.role !== 'admin')) throw appError_('ไม่พบความคิดเห็น');
+      deleteWhere_('Comments', function (x) { return x.id === c.id; });
+      return ok_({ submissionId: c.submissionId, comments: commentsBySubmission_()[c.submissionId] || [] }, 'ลบความคิดเห็นแล้ว');
     });
   });
 }
@@ -1257,7 +1454,11 @@ function downloadFile(token, fileId) {
   return handle_(function () {
     const user = auth_(token, null, false);
     const f = findById_('Files', fileId);
-    if (!f || (user.role === 'student' && f.studentCode !== user.studentCode)) throw appError_('ไม่พบไฟล์');
+    if (!f) throw appError_('ไม่พบไฟล์');
+    if (user.role === 'student' && f.studentCode !== user.studentCode) {
+      const sub = f.submissionId ? findById_('Submissions', f.submissionId) : null;
+      if (!sub || membersOf_(sub).indexOf(user.studentCode) < 0) throw appError_('ไม่พบไฟล์');
+    }
     let blob;
     try { blob = DriveApp.getFileById(f.driveId).getBlob(); } catch (err) { throw appError_('ไม่พบไฟล์ใน Google Drive (อาจถูกลบไปแล้ว)'); }
     const bytes = blob.getBytes();
@@ -1295,20 +1496,19 @@ function getGrading(token, assignmentId) {
     const fileMap = indexBy_(readTable_('Files').rows, 'id');
     const subs = readTable_('Submissions').rows.filter(function (s) { return s.assignmentId === a.id; });
     const grades = indexBy_(readTable_('Grades').rows.filter(function (g) { return g.assignmentId === a.id; }), 'studentCode');
-    const rows = readTable_('Students').rows.filter(function (s) { return s.status === 'active' && appliesTo_(a, s.sectionCode); })
+    const studentRows = readTable_('Students').rows;
+    const studentMap = indexBy_(studentRows, 'studentCode');
+    const comments = commentsBySubmission_();
+    const rows = studentRows.filter(function (s) { return s.status === 'active' && appliesTo_(a, s.sectionCode); })
       .sort(function (x, y) { return x.sectionCode.localeCompare(y.sectionCode) || x.studentCode.localeCompare(y.studentCode); })
       .map(function (s) {
-        const mine = subs.filter(function (x) { return x.studentCode === s.studentCode; }).sort(function (x, y) { return y.version - x.version; });
-        const latest = mine[0] || null;
+        const latest = latestFor_(subs, s.studentCode);
+        const versions = subs.filter(function (x) { return membersOf_(x).indexOf(s.studentCode) >= 0; }).length;
         const g = grades[s.studentCode];
         return {
           studentCode: s.studentCode, fullName: s.fullName, sectionCode: s.sectionCode, due: dueFor_(a, s.sectionCode),
-          submission: latest ? {
-            id: latest.id, version: latest.version, submittedAt: latest.submittedAt, isLate: latest.isLate === '1', note: latest.note,
-            links: latest.links ? latest.links.split('\n') : [],
-            files: latest.fileIds ? latest.fileIds.split(',').map(function (id) { const f = fileMap[id]; return f ? { id: f.id, name: f.name, size: f.size, url: f.url } : null; }).filter(Boolean) : []
-          } : null,
-          versions: mine.length,
+          submission: latest ? submissionView_(latest, fileMap, comments, studentMap) : null,
+          versions: versions,
           grade: g ? { score: g.score === '' ? '' : Number(g.score), feedback: g.feedback, status: g.status, gradedAt: g.gradedAt, gradedBy: g.gradedBy } : null
         };
       });
@@ -1486,23 +1686,25 @@ function studentData_(user) {
   const sessions = readTable_('Sessions').rows.filter(function (s) { return s.sectionCode === st.sectionCode; }).sort(function (a, b) { return a.week - b.week; });
   const myAtt = {};
   readTable_('Attendance').rows.forEach(function (a) { if (a.studentCode === st.studentCode) myAtt[a.sessionId] = a; });
-  const fileMap = indexBy_(readTable_('Files').rows.filter(function (f) { return f.studentCode === st.studentCode; }), 'id');
-  const subs = readTable_('Submissions').rows.filter(function (s) { return s.studentCode === st.studentCode; });
+  const fileMapAll = readTable_('Files').rows;
+  const subs = readTable_('Submissions').rows.filter(function (s) { return membersOf_(s).indexOf(st.studentCode) >= 0; });
+  const myFileIds = {};
+  subs.forEach(function (s) { if (s.fileIds) s.fileIds.split(',').forEach(function (id) { myFileIds[id] = true; }); });
+  const studentRows = readTable_('Students').rows;
+  const studentMap = indexBy_(studentRows, 'studentCode');
+  const comments = commentsBySubmission_();
   const grades = indexBy_(readTable_('Grades').rows.filter(function (g) { return g.studentCode === st.studentCode && g.status === 'published'; }), 'assignmentId');
+  const fileMap = indexBy_(fileMapAll.filter(function (f) { return myFileIds[f.id]; }), 'id');
   const assignments = readTable_('Assignments').rows.filter(function (a) { return a.status !== 'draft' && appliesTo_(a, st.sectionCode); })
     .map(function (a) {
-      const mine = subs.filter(function (s) { return s.assignmentId === a.id; }).sort(function (x, y) { return y.version - x.version; });
+      const mine = subs.filter(function (s) { return s.assignmentId === a.id; }).sort(function (x, y) { return String(y.submittedAt).localeCompare(String(x.submittedAt)) || y.version - x.version; });
       const g = grades[a.id];
       const cat = categoryOf_(a.categoryCode);
       return {
         id: a.id, code: a.code, title: a.title, description: a.description, categoryName: cat ? cat.name : '', clo: cat ? cat.clo : '', maxScore: a.maxScore,
         due: dueFor_(a, st.sectionCode), submissionMode: a.submissionMode, allowLate: a.allowLate === '1', status: a.status,
-        submissions: mine.map(function (s) {
-          return {
-            version: s.version, submittedAt: s.submittedAt, isLate: s.isLate === '1', note: s.note, links: s.links ? s.links.split('\n') : [],
-            files: s.fileIds ? s.fileIds.split(',').map(function (id) { const f = fileMap[id]; return f ? { id: f.id, name: f.name, size: f.size } : null; }).filter(Boolean) : []
-          };
-        }),
+        groupWork: a.groupWork === '1', maxGroupSize: a.groupWork === '1' ? (a.maxGroupSize || 5) : 1,
+        submissions: mine.map(function (s) { return submissionView_(s, fileMap, comments, studentMap); }),
         grade: g ? { score: Number(g.score), feedback: g.feedback, publishedAt: g.publishedAt } : null
       };
     }).sort(function (a, b) { return String(a.due || '9').localeCompare(String(b.due || '9')) || a.code.localeCompare(b.code); });
@@ -1521,6 +1723,8 @@ function studentData_(user) {
     attendance: attendanceSummary_(marks, closedWeeks, openWeeks),
     assignments: assignments,
     grades: gb ? { byCat: gb.byCat, total: gb.total, pending: gb.pending } : null,
+    classmates: assignments.some(function (a) { return a.groupWork; }) ? studentRows.filter(function (x) { return x.sectionCode === st.sectionCode && x.status === 'active' && x.studentCode !== st.studentCode; })
+      .map(function (x) { return { studentCode: x.studentCode, fullName: x.fullName }; }).sort(function (x, y) { return x.studentCode.localeCompare(y.studentCode); }) : [],
     now: nowLocal_()
   };
 }
@@ -1557,7 +1761,7 @@ function dashboard_() {
   const gradedAt = {};
   grades.forEach(function (g) { if (g.score !== '') gradedAt[g.assignmentId + '|' + g.studentCode] = g.gradedAt; });
   const latestSub = {};
-  subs.forEach(function (s) { const k = s.assignmentId + '|' + s.studentCode; if (!latestSub[k] || latestSub[k] < s.submittedAt) latestSub[k] = s.submittedAt; });
+  subs.forEach(function (s) { membersOf_(s).forEach(function (m) { const k = s.assignmentId + '|' + m; if (!latestSub[k] || latestSub[k] < s.submittedAt) latestSub[k] = s.submittedAt; }); });
   const toGrade = {};
   Object.keys(latestSub).forEach(function (k) { if (!gradedAt[k] || gradedAt[k] < latestSub[k]) { const id = k.split('|')[0]; toGrade[id] = (toGrade[id] || 0) + 1; } });
   const assigns = readTable_('Assignments').rows;
@@ -1618,6 +1822,8 @@ function saveSettings(token, data) {
       ['deviceLock', d.deviceLock === 'on' ? 'on' : 'off'],
       ['checkinAuth', oneOf_(d.checkinAuth || 'password', CONFIG.CHECKIN_AUTH, 'วิธียืนยันตัวตนตอนเช็คชื่อ')],
       ['maxUploadMB', String(maxMb)],
+      ['maxVideoMB', String(intRange_(d.maxVideoMB === undefined || d.maxVideoMB === '' ? 500 : d.maxVideoMB, 10, 2000, 'ขนาดวิดีโอสูงสุด (MB)'))],
+      ['fileSharing', oneOf_(d.fileSharing || 'private', CONFIG.FILE_SHARING, 'การแชร์ไฟล์งาน')],
       ['backupRetention', String(retention)]
     ];
     return withLock_(function () {
@@ -1873,7 +2079,7 @@ function ss_() {
 function sheet_(name) {
   const sh = ss_().getSheetByName(name);
   if (!sh) {
-    CacheService.getScriptCache().remove('setup:v2');
+    CacheService.getScriptCache().remove('setup:v3');
     throw appError_('ไม่พบชีต "' + name + '" กรุณาให้อาจารย์เข้าสู่ระบบใหม่เพื่อสร้างชีตอัตโนมัติ');
   }
   return sh;

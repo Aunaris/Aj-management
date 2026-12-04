@@ -296,6 +296,28 @@ button.mk { cursor: pointer; }
 .notice { background: var(--warn-soft); color: #7a4d0b; padding: .7rem .9rem; border-radius: 10px; font-size: .9rem; margin-bottom: 1rem; }
 @media (max-width: 980px) { .live-grid { grid-template-columns: 1fr; } }
 @media (max-width: 1280px) { .chip-user { display: none; } }
+.media-row { display: flex; flex-wrap: wrap; gap: .35rem; margin: .3rem 0; }
+.media-btn { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: .25rem .55rem; font-size: .8rem; cursor: pointer; max-width: 260px; color: var(--text); text-decoration: none; }
+.media-btn:hover { border-color: var(--primary); color: var(--primary); }
+.media-btn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media-btn img { width: 48px; height: 27px; object-fit: cover; border-radius: 4px; flex: none; }
+.video-wrap { position: relative; width: 100%; padding-top: 56.25%; background: #000; border-radius: 10px; overflow: hidden; }
+.video-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.img-view { text-align: center; }
+.img-view img { max-width: 100%; max-height: 70vh; border-radius: 8px; background: #f3f4f6; }
+.thread { list-style: none; margin: .4rem 0; padding: 0; display: flex; flex-direction: column; gap: .45rem; }
+.thread li { background: var(--surface-2); border-radius: 10px; padding: .55rem .75rem; font-size: .9rem; }
+.thread li.teacher { background: var(--primary-soft); border-left: 3px solid var(--primary); }
+.thread .meta { font-size: .76rem; color: var(--muted); display: flex; justify-content: space-between; gap: .5rem; }
+.thread .msg { white-space: pre-line; margin-top: .15rem; }
+.comment-box { display: flex; gap: .5rem; align-items: flex-end; margin-top: .4rem; }
+.comment-box textarea { min-height: 42px; }
+.members-box { border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; margin-bottom: .8rem; }
+.members-list { max-height: 210px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .2rem .8rem; margin-top: .4rem; }
+.members-list label { display: flex; gap: .4rem; align-items: center; font-size: .88rem; }
+.progress { height: 10px; background: #e6ece9; border-radius: 99px; overflow: hidden; margin: .4rem 0; }
+.progress span { display: block; height: 100%; background: var(--primary); width: 0; transition: width .3s; }
+.group-tag { display: inline-block; background: var(--info-soft); color: var(--info); border-radius: 6px; padding: .05rem .45rem; font-size: .76rem; margin-top: .2rem; }
 .pw-wrap { position: relative; display: block; }
 .pw-wrap .input { padding-right: 2.9rem; }
 .pw-toggle { position: absolute; right: .35rem; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border: 0; background: transparent; border-radius: 8px; cursor: pointer; color: var(--muted); display: grid; place-items: center; }
@@ -575,7 +597,7 @@ var QR = (function () {
  * ========================================================================= */
 var S = {
   token: '', user: null, settings: {}, course: {}, sections: [], meta: {}, appUrl: '', view: '', params: {}, data: {}, filters: {}, reg: {},
-  pending: 0, seq: 0, section: '', student: null, bootDashboard: null, timers: [], deviceHash: '', publicInfo: null, startCode: ''
+  pending: 0, seq: 0, section: '', student: null, bootDashboard: null, timers: [], deviceHash: '', publicInfo: null, startCode: '', dataKey: {}, dataJson: {}, imgCache: {}
 };
 
 var TEACHER_MENU = [
@@ -823,7 +845,7 @@ function validateFields(fields, data, form) {
       if (f.positive && n <= 0) return '"' + f.label + '" ต้องมากกว่า 0';
     }
     if (!empty && f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'รูปแบบอีเมลไม่ถูกต้อง';
-    if (!empty && f.type === 'file') {
+    if (!empty && f.type === 'file' && !f.noSizeCheck) {
       var max = (Number(S.settings.maxUploadMB) || 20) * 1048576;
       var total = v.reduce(function (t, x) { return t + x.size; }, 0);
       if (total > max) return 'ไฟล์รวมกันเกิน ' + S.settings.maxUploadMB + ' MB';
@@ -952,14 +974,23 @@ function navigate(id, params) {
   loadView(false);
 }
 
+/** แสดงข้อมูลที่เคยโหลดไว้ทันที แล้วดึงข้อมูลล่าสุดเบื้องหลัง (ลดการรอ) */
+var NO_CACHE_VIEWS = { live: true, grading: true, settings: true, account: true, checkin: true };
 function loadView(silent) {
   var id = S.view;
   var v = VIEWS[id];
   var seq = ++S.seq;
-  if (!silent) el('view').innerHTML = skeleton();
+  var key = id + '|' + JSON.stringify(S.params || {});
+  var cached = !NO_CACHE_VIEWS[id] && S.dataKey[id] === key ? S.data[id] : (v.initial ? v.initial() : null);
+  if (!silent && cached) { v.render(cached); silent = true; }
+  else if (!silent) el('view').innerHTML = skeleton();
   return Promise.resolve().then(function () { return v.load(S.params); }).then(function (data) {
     if (seq !== S.seq) return;
+    var json = JSON.stringify(data);
     S.data[id] = data;
+    S.dataKey[id] = key;
+    if (cached && S.dataJson[id] === json) return;
+    S.dataJson[id] = json;
     v.render(data);
   }).catch(function (err) {
     if (seq !== S.seq || !S.token) return;
@@ -1230,7 +1261,8 @@ VIEWS.grading = {
     el('view').innerHTML = '<div class="toolbar"><select class="input" id="grade-assignment" style="width:auto;min-width:260px">' +
       d.assignments.map(function (x) { return '<option value="' + esc(x.id) + '"' + (x.id === a.id ? ' selected' : '') + '>' + esc(x.code + ' · ' + x.title) + '</option>'; }).join('') + '</select>' +
       selectFilter('show', filter('grading').show, [{ value: 'submitted', label: 'เฉพาะที่ส่งแล้ว' }, { value: 'ungraded', label: 'ยังไม่ให้คะแนน' }], 'ทุกคน') +
-      '<span class="grow muted small">คะแนนเต็ม ' + num(a.maxScore) + ' · ' + esc(a.categoryName) + (S.section ? ' · กลุ่ม ' + esc(S.section) : '') + '</span></div>' +
+      '<span class="grow muted small">คะแนนเต็ม ' + num(a.maxScore) + ' · ' + esc(a.categoryName) + (a.groupWork ? ' · งานกลุ่ม' : '') + (S.section ? ' · กลุ่ม ' + esc(S.section) : '') + '</span>' +
+      (a.groupWork ? '<label class="switch small"><input type="checkbox" id="sync-group" checked> ให้คะแนน/Feedback เท่ากันทั้งกลุ่ม</label>' : '') + '</div>' +
       '<div class="card" id="list"></div>' +
       '<div class="toolbar"><button class="btn" type="button" data-act="grades-save" data-id="draft">บันทึก (ยังไม่เผยแพร่)</button><button class="btn primary" type="button" data-act="grades-save" data-id="publish">บันทึกและเผยแพร่</button><button class="btn success" type="button" data-act="grades-publish-all">เผยแพร่คะแนนที่บันทึกไว้ทั้งหมด</button></div>';
     el('grade-assignment').onchange = function () { navigate('grading', { id: this.value }); };
@@ -1251,16 +1283,39 @@ VIEWS.grading = {
         if (!r.submission) return a.submissionMode === 'online' ? '<span class="muted">ยังไม่ส่ง</span>' : '<span class="muted">ส่งในห้องเรียน</span>';
         var s = r.submission;
         return '<div>ครั้งที่ ' + s.version + ' · ' + dateTimeTH(s.submittedAt) + (s.isLate ? ' ' + badge('late', 'ล่าช้า') : '') + '</div>' +
-          s.files.map(function (fl) { return '<span class="file-chip"><a href="' + esc(fl.url) + '" target="_blank" rel="noopener">' + esc(fl.name) + '</a><a href="#" data-act="file-download" data-id="' + esc(fl.id) + '" title="ดาวน์โหลด">⇩</a></span>'; }).join('') +
-          s.links.map(function (l) { return '<div class="cell-sub"><a href="' + esc(l) + '" target="_blank" rel="noopener">' + esc(l.length > 50 ? l.slice(0, 50) + '…' : l) + '</a></div>'; }).join('') +
-          (s.note ? '<div class="cell-sub">หมายเหตุ: ' + esc(s.note) + '</div>' : '');
+          (s.members.length > 1 ? '<div class="group-tag">👥 ' + esc(s.members.map(function (m) { return m.fullName; }).join(', ')) + '</div>' : '') +
+          mediaHtml(s) + (s.note ? '<div class="cell-sub">หมายเหตุ: ' + esc(s.note) + '</div>' : '') +
+          '<button class="btn sm ghost" type="button" data-act="review-open" data-id="' + esc(r.studentCode) + '" data-sub="' + esc(s.id) + '">💬 ความคิดเห็น' + (s.comments.length ? ' (' + s.comments.length + ')' : '') + '</button>';
       } },
-      { label: 'คะแนน', render: function (r) { var v = r.grade && r.grade.score !== '' ? r.grade.score : ''; return '<input class="input score-input" type="number" min="0" max="' + a.maxScore + '" step="0.5" data-score="' + esc(r.studentCode) + '" value="' + esc(v) + '" aria-label="คะแนน ' + esc(r.studentCode) + '"> <span class="muted small">/ ' + num(a.maxScore) + '</span>'; } },
-      { label: 'Feedback', render: function (r) { return '<textarea class="input fb-input" rows="1" data-feedback="' + esc(r.studentCode) + '" aria-label="Feedback ' + esc(r.studentCode) + '">' + esc(r.grade ? r.grade.feedback : '') + '</textarea>'; } },
+      { label: 'คะแนน', render: function (r) { var v = r.grade && r.grade.score !== '' ? r.grade.score : ''; return '<input class="input score-input" type="number" min="0" max="' + a.maxScore + '" step="0.5" data-score="' + esc(r.studentCode) + '" data-sub="' + esc(r.submission ? r.submission.id : '') + '" value="' + esc(v) + '" aria-label="คะแนน ' + esc(r.studentCode) + '"> <span class="muted small">/ ' + num(a.maxScore) + '</span>'; } },
+      { label: 'Feedback', render: function (r) { return '<textarea class="input fb-input" rows="1" data-feedback="' + esc(r.studentCode) + '" data-sub="' + esc(r.submission ? r.submission.id : '') + '" aria-label="Feedback ' + esc(r.studentCode) + '">' + esc(r.grade ? r.grade.feedback : '') + '</textarea>'; } },
       { label: 'สถานะ', render: function (r) { return r.grade && r.grade.score !== '' ? badge(r.grade.status, S.meta.gradeStatus[r.grade.status]) : '<span class="muted">-</span>'; } }
     ], rows, { empty: 'ไม่มีนักศึกษาในเงื่อนไขที่เลือก' });
+    if (a.groupWork) {
+      Array.prototype.forEach.call(el('list').querySelectorAll('[data-score][data-sub], [data-feedback][data-sub]'), function (inp) {
+        inp.addEventListener('input', function () {
+          var sync = el('sync-group');
+          var sub = inp.getAttribute('data-sub');
+          if (!sync || !sync.checked || !sub) return;
+          var attr = inp.hasAttribute('data-score') ? 'data-score' : 'data-feedback';
+          Array.prototype.forEach.call(el('list').querySelectorAll('[' + attr + '][data-sub="' + sub + '"]'), function (o) { if (o !== inp) o.value = inp.value; });
+        });
+      });
+    }
   }
 };
+
+function openReview(studentCode) {
+  var row = S.data.grading.grading.rows.filter(function (r) { return r.studentCode === studentCode; })[0];
+  if (!row || !row.submission) return;
+  var s = row.submission;
+  openModal({
+    title: s.members.length > 1 ? 'งานกลุ่ม: ' + s.members.map(function (m) { return m.fullName; }).join(', ') : row.fullName + ' (' + row.studentCode + ')',
+    size: 'lg',
+    body: '<p class="muted small">ส่งครั้งที่ ' + s.version + ' · ' + dateTimeTH(s.submittedAt) + (s.isLate ? ' · ส่งล่าช้า' : '') + '</p>' + mediaHtml(s) +
+      (s.note ? '<div class="session-info">หมายเหตุจากนักศึกษา: ' + esc(s.note) + '</div>' : '') + commentBlock(s)
+  });
+}
 
 /* ---------- Gradebook ---------- */
 VIEWS.gradebook = {
@@ -1298,7 +1353,8 @@ VIEWS.settings = {
       input('lateMinutes', 'นับว่าสายหลังเริ่มคาบ (นาที)', 'number', ' min="0" max="240" required') +
       '<div class="field"><label for="s-deviceLock">1 เครื่อง : 1 คน ต่อคาบ</label><select class="input" id="s-deviceLock" name="deviceLock"' + dis + '><option value="on"' + (s.deviceLock === 'on' ? ' selected' : '') + '>เปิด (ป้องกันเช็คชื่อแทนกัน)</option><option value="off"' + (s.deviceLock !== 'on' ? ' selected' : '') + '>ปิด</option></select></div>' +
       '<div class="field full"><label for="s-checkinAuth">การยืนยันตัวตนตอนเช็คชื่อ (ไม่ได้เข้าสู่ระบบ)</label><select class="input" id="s-checkinAuth" name="checkinAuth"' + dis + '>' + mapOptions(S.meta.checkinAuth).map(function (o) { return '<option value="' + o.value + '"' + (o.value === (s.checkinAuth || 'password') ? ' selected' : '') + '>' + esc(o.label) + '</option>'; }).join('') + '</select><span class="help">แบบใส่รหัสผ่าน: นักศึกษาต้องตั้งรหัสผ่านของตนเองก่อน (เข้าสู่ระบบครั้งแรกด้วย 123456) เพื่อนจึงเช็คชื่อแทนไม่ได้</span></div>' +
-      input('maxUploadMB', 'ขนาดไฟล์งานรวมสูงสุดต่อครั้ง (MB)', 'number', ' min="1" max="40" required') + input('backupRetention', 'จำนวนไฟล์สำรองที่เก็บไว้', 'number', ' min="1" max="365" required') +
+      input('maxUploadMB', 'ภาพ/ไฟล์เล็กรวมสูงสุดต่อครั้ง (MB)', 'number', ' min="1" max="40" required') + input('maxVideoMB', 'วิดีโอสูงสุดต่อไฟล์ (MB)', 'number', ' min="10" max="2000" required') +
+      '<div class="field full"><label for="s-fileSharing">การแชร์ไฟล์งานที่นักศึกษาอัปโหลด</label><select class="input" id="s-fileSharing" name="fileSharing"' + dis + '>' + mapOptions(S.meta.fileSharing).map(function (o) { return '<option value="' + o.value + '"' + (o.value === (s.fileSharing || 'private') ? ' selected' : '') + '>' + esc(o.label) + '</option>'; }).join('') + '</select><span class="help">เปิดดูวิดีโอในระบบได้เสมอเมื่อเบราว์เซอร์ล็อกอิน Google บัญชีเจ้าของระบบ · ถ้าอาจารย์ร่วมใช้บัญชีอื่นให้เลือก "ทุกคนที่มีลิงก์"</span></div>' + input('backupRetention', 'จำนวนไฟล์สำรองที่เก็บไว้', 'number', ' min="1" max="365" required') +
       '</div><div class="form-error" id="settings-error" hidden></div>' + (admin ? '<div class="toolbar" style="margin:1rem 0 0"><button class="btn primary" type="submit" id="settings-submit">บันทึกการตั้งค่า</button></div>' : '') + '</form></div>';
     var sections = '<div class="card"><div class="card-head"><h2>กลุ่มเรียนและตารางสอน</h2>' + (admin ? '<button class="btn sm primary" type="button" data-act="section-new">+ เพิ่มกลุ่มเรียน</button>' : '') + '</div>' +
       table([
@@ -1347,7 +1403,7 @@ function bindSettingsForms() {
       var box = el('settings-error');
       box.hidden = true;
       var data = {};
-      ['courseCode', 'courseName', 'semester', 'academicYear', 'lateMinutes', 'deviceLock', 'checkinAuth', 'maxUploadMB', 'backupRetention'].forEach(function (k) { data[k] = sf.elements[k].value.trim(); });
+      ['courseCode', 'courseName', 'semester', 'academicYear', 'lateMinutes', 'deviceLock', 'checkinAuth', 'maxUploadMB', 'maxVideoMB', 'fileSharing', 'backupRetention'].forEach(function (k) { data[k] = sf.elements[k].value.trim(); });
       var err = '';
       if (!data.courseCode || !data.courseName || !data.semester || !data.academicYear) err = 'กรุณากรอกข้อมูลรายวิชาให้ครบ';
       else if (!/^\d+$/.test(data.lateMinutes) || Number(data.lateMinutes) > 240) err = 'นาทีที่ถือว่าสายต้องเป็นจำนวนเต็ม 0–240';
@@ -1433,11 +1489,12 @@ VIEWS.logs = {
  * VIEWS — นักศึกษา
  * ========================================================================= */
 function studentLoad() {
-  if (S.student) { var d = S.student; return Promise.resolve(d); }
   return api('getStudentData').then(function (r) { S.student = r.data; return r.data; });
 }
+function studentInitial() { return S.student; }
 
 VIEWS.home = {
+  initial: studentInitial,
   title: 'หน้าแรก',
   load: studentLoad,
   render: function (d) {
@@ -1471,6 +1528,7 @@ VIEWS.checkin = {
 };
 
 VIEWS.myattendance = {
+  initial: studentInitial,
   title: 'การเข้าเรียนของฉัน',
   load: studentLoad,
   render: function (d) {
@@ -1491,6 +1549,7 @@ VIEWS.myattendance = {
 };
 
 VIEWS.myassignments = {
+  initial: studentInitial,
   title: 'งานที่ได้รับมอบหมาย',
   load: studentLoad,
   render: function (d) {
@@ -1508,6 +1567,7 @@ VIEWS.myassignments = {
 };
 
 VIEWS.mygrades = {
+  initial: studentInitial,
   title: 'คะแนนของฉัน',
   load: studentLoad,
   render: function (d) {
@@ -1543,39 +1603,74 @@ function showMyAssignment(id) {
   var d = S.student;
   var late = a.due && d.now > a.due;
   var canSubmit = a.submissionMode === 'online' && a.status === 'published' && !a.grade && (!late || a.allowLate);
-  var history = a.submissions.length ? a.submissions.map(function (s) {
-    return '<li><div><strong>ครั้งที่ ' + s.version + '</strong> · ' + dateTimeTH(s.submittedAt) + (s.isLate ? ' ' + badge('late', 'ล่าช้า') : '') +
-      '<div>' + s.files.map(function (f) { return '<span class="file-chip">' + esc(f.name) + ' · ' + fileSize(f.size) + ' <a href="#" data-act="file-download" data-id="' + esc(f.id) + '">⇩</a></span>'; }).join('') + '</div>' +
-      s.links.map(function (l) { return '<div class="cell-sub"><a href="' + esc(l) + '" target="_blank" rel="noopener">' + esc(l) + '</a></div>'; }).join('') + (s.note ? '<div class="cell-sub">' + esc(s.note) + '</div>' : '') + '</div></li>';
+  var history = a.submissions.length ? a.submissions.map(function (s, i) {
+    return '<li style="display:block"><div><strong>ครั้งที่ ' + s.version + '</strong> · ' + dateTimeTH(s.submittedAt) + (s.isLate ? ' ' + badge('late', 'ล่าช้า') : '') +
+      (s.members.length > 1 ? '<div class="group-tag">👥 ' + esc(s.members.map(function (m) { return m.fullName; }).join(', ')) + '</div>' : '') + '</div>' +
+      mediaHtml(s) + (s.note ? '<div class="cell-sub">หมายเหตุ: ' + esc(s.note) + '</div>' : '') + (i === 0 ? commentBlock(s) : '') + '</li>';
   }).join('') : '';
   var grade = a.grade ? '<div class="session-info"><strong>คะแนน ' + num(a.grade.score) + ' / ' + num(a.maxScore) + '</strong>' + (a.grade.feedback ? '<div style="white-space:pre-line;margin-top:.3rem">' + esc(a.grade.feedback) + '</div>' : '') + '</div>' : '';
-  var intro = '<p class="muted small">' + esc(a.categoryName) + ' · ' + esc(a.clo) + ' · ' + num(a.maxScore) + ' คะแนน · กำหนดส่ง ' + (a.due ? dateTimeTH(a.due) : '-') + (a.allowLate ? ' (รับงานล่าช้า)' : '') + '</p>' +
+  var current = a.submissions[0] ? a.submissions[0].members.map(function (m) { return m.studentCode; }) : [];
+  var members = a.groupWork && canSubmit ? '<div class="members-box"><strong>👥 สมาชิกในกลุ่ม</strong> <span class="muted small">(งานกลุ่ม · สูงสุด ' + a.maxGroupSize + ' คนรวมตัวคุณ · ทุกคนในกลุ่มเห็นงานและคะแนนร่วมกัน)</span>' +
+    '<input class="input" id="member-q" type="search" placeholder="ค้นหารหัส/ชื่อเพื่อน" style="margin-top:.4rem"><div class="members-list" id="members-list">' +
+    (d.classmates || []).map(function (c) { return '<label data-q="' + esc((c.studentCode + ' ' + c.fullName).toLowerCase()) + '"><input type="checkbox" class="member-check" value="' + esc(c.studentCode) + '"' + (current.indexOf(c.studentCode) >= 0 ? ' checked' : '') + '> ' + esc(c.studentCode) + ' ' + esc(c.fullName) + '</label>'; }).join('') + '</div></div>' : '';
+  var intro = '<p class="muted small">' + esc(a.categoryName) + ' · ' + esc(a.clo) + ' · ' + num(a.maxScore) + ' คะแนน · กำหนดส่ง ' + (a.due ? dateTimeTH(a.due) : '-') + (a.allowLate ? ' (รับงานล่าช้า)' : '') + (a.groupWork ? ' · งานกลุ่ม' : '') + '</p>' +
     (a.description ? '<div style="white-space:pre-line;margin-bottom:1rem">' + esc(a.description) + '</div>' : '') + grade +
     (history ? '<h3 style="margin:.8rem 0 .3rem;font-size:1rem">ประวัติการส่ง</h3><ul class="list">' + history + '</ul>' : '') +
     (!canSubmit ? '<p class="muted">' + (a.grade ? 'งานนี้ได้รับคะแนนแล้ว' : a.submissionMode !== 'online' ? 'งานนี้ส่งในห้องเรียน' : a.status === 'closed' ? 'ปิดรับงานแล้ว' : late ? 'เลยกำหนดส่งและไม่รับงานล่าช้า' : '') + '</p>' :
-      '<h3 style="margin:1rem 0 .5rem;font-size:1rem">' + (a.submissions.length ? 'ส่งงานใหม่ (ครั้งที่ ' + (a.submissions[0].version + 1) + ')' : 'ส่งงาน') + '</h3>' + (late ? '<div class="notice">เลยกำหนดส่งแล้ว งานจะถูกบันทึกว่าส่งล่าช้า</div>' : ''));
+      '<h3 style="margin:1rem 0 .5rem;font-size:1rem">' + (a.submissions.length ? 'ส่งงานใหม่ (ครั้งที่ ' + (a.submissions[0].version + 1) + ')' : 'ส่งงาน') + '</h3>' + (late ? '<div class="notice">เลยกำหนดส่งแล้ว งานจะถูกบันทึกว่าส่งล่าช้า</div>' : '') + members);
   if (!canSubmit) { openModal({ title: a.code + ' · ' + a.title, body: intro, size: 'lg' }); return; }
+  var maxVideo = Number(S.settings.maxVideoMB) || 500;
   openForm({
     title: a.code + ' · ' + a.title,
     size: 'lg',
     intro: intro,
     submitText: 'ส่งงาน',
     fields: [
-      { name: 'files', label: 'ไฟล์งาน (เลือกได้หลายไฟล์)', type: 'file', multiple: true, full: true, help: 'รวมไม่เกิน ' + S.settings.maxUploadMB + ' MB · ไฟล์ใหญ่ให้อัปโหลดขึ้น Google Drive/YouTube แล้วแนบลิงก์' },
-      { name: 'links', label: 'ลิงก์ผลงาน (บรรทัดละ 1 ลิงก์)', type: 'textarea', full: true, rows: 2, placeholder: 'https://drive.google.com/file/d/xxxx' },
+      { name: 'files', label: 'ไฟล์งาน วิดีโอ หรือภาพ (เลือกได้หลายไฟล์)', type: 'file', multiple: true, full: true, noSizeCheck: true, accept: 'video/*,image/*,.pdf,.zip,.psd,.ai,.fla,.tvpp,.kra,.clip,.gif,.mp4,.mov',
+        help: 'วิดีโอไม่เกิน ' + maxVideo + ' MB ต่อไฟล์ (ระบบอัปโหลดทีละส่วนให้อัตโนมัติ) · ภาพ/ไฟล์อื่นรวมไม่เกิน ' + S.settings.maxUploadMB + ' MB' },
+      { name: 'links', label: 'ลิงก์ YouTube / Google Drive / อื่น ๆ (บรรทัดละ 1 ลิงก์)', type: 'textarea', full: true, rows: 2, placeholder: 'https://youtu.be/xxxxxxxxxxx', help: 'ลิงก์ YouTube และ Google Drive อาจารย์กดเล่นในระบบได้ทันที (ไฟล์ใน Drive ต้องแชร์แบบ "ทุกคนที่มีลิงก์")' },
       { name: 'note', label: 'หมายเหตุถึงอาจารย์', type: 'textarea', full: true, rows: 2, maxlength: 1000 }
     ],
+    onReady: function (form) {
+      var q = el('member-q');
+      if (q) q.oninput = function () { var v = q.value.toLowerCase(); Array.prototype.forEach.call(document.querySelectorAll('#members-list label'), function (l) { l.hidden = v && l.getAttribute('data-q').indexOf(v) < 0; }); };
+      form.insertAdjacentHTML('beforeend', '<div id="upload-progress" hidden><div class="small" id="upload-label"></div><div class="progress"><span id="upload-bar"></span></div></div>');
+    },
     validate: function (data) {
       var links = data.links.split(/\s+/).filter(String);
-      if (!data.files.length && !links.length) return 'กรุณาแนบไฟล์หรือลิงก์อย่างน้อย 1 รายการ';
+      if (!data.files.length && !links.length) return 'กรุณาแนบไฟล์ วิดีโอ ภาพ หรือลิงก์อย่างน้อย 1 รายการ';
       for (var i = 0; i < links.length; i++) if (!/^https:\/\/\S{4,}$/.test(links[i])) return 'ลิงก์ต้องขึ้นต้นด้วย https:// : ' + links[i];
-      if (data.files.length > 10) return 'แนบไฟล์ได้ไม่เกิน 10 ไฟล์';
+      if (data.files.length > 20) return 'แนบไฟล์ได้ไม่เกิน 20 ไฟล์';
+      var small = data.files.filter(function (f) { return !isBigFile(f); }).reduce(function (t, f) { return t + f.size; }, 0);
+      if (small > (Number(S.settings.maxUploadMB) || 20) * 1048576) return 'ภาพ/ไฟล์ขนาดเล็กรวมกันเกิน ' + S.settings.maxUploadMB + ' MB';
+      var tooBig = data.files.filter(function (f) { return isBigFile(f) && f.size > maxVideo * 1048576; })[0];
+      if (tooBig) return tooBig.name + ' ใหญ่เกิน ' + maxVideo + ' MB';
+      if (a.groupWork && document.querySelectorAll('.member-check:checked').length > a.maxGroupSize - 1) return 'เลือกสมาชิกได้ไม่เกิน ' + (a.maxGroupSize - 1) + ' คน (รวมตัวคุณ ' + a.maxGroupSize + ' คน)';
       return '';
     },
     onSubmit: function (data) {
-      return readUploads(data.files).then(function (files) { return api('submitAssignment', { assignmentId: a.id, links: data.links, note: data.note, files: files }); });
+      var members = Array.prototype.map.call(document.querySelectorAll('.member-check:checked'), function (x) { return x.value; });
+      var big = data.files.filter(isBigFile);
+      var small = data.files.filter(function (f) { return !isBigFile(f); });
+      var uploaded = [];
+      var box = el('upload-progress');
+      var step = function (i) {
+        if (i >= big.length) return Promise.resolve();
+        var f = big[i];
+        box.hidden = false;
+        return chunkedUpload(f, a.id, function (p) {
+          el('upload-label').textContent = 'กำลังอัปโหลด ' + f.name + ' (' + (i + 1) + '/' + big.length + ') ' + Math.round(p * 100) + '% — อย่าปิดหน้านี้';
+          el('upload-bar').style.width = Math.round(p * 100) + '%';
+        }).then(function (fileId) { uploaded.push(fileId); return step(i + 1); });
+      };
+      return step(0).then(function () {
+        if (box) el('upload-label').textContent = 'กำลังบันทึกงาน';
+        return readUploads(small);
+      }).then(function (files) {
+        return api('submitAssignment', { assignmentId: a.id, links: data.links, note: data.note, files: files, uploadedFileIds: uploaded, members: members });
+      });
     },
-    after: function (res) { S.student = res.data.student; refreshView(); }
+    after: function (res) { S.student = res.data.student; S.dataKey = {}; refreshView(); }
   });
 }
 
@@ -1834,12 +1929,14 @@ function assignmentForm(a) {
     { name: 'sections', label: 'มอบหมายให้กลุ่ม (ไม่เลือก = ทุกกลุ่ม)', type: 'checks', options: secOpts, full: true },
     { name: 'submissionMode', label: 'วิธีส่งงาน', type: 'select', options: mapOptions(S.meta.submissionMode) },
     { name: 'allowLate', label: 'รับงานล่าช้า', type: 'select', options: [{ value: 'yes', label: 'รับ (บันทึกว่าล่าช้า)' }, { value: 'no', label: 'ไม่รับหลังกำหนด' }] },
+    { name: 'groupWork', label: 'ประเภทงาน', type: 'select', options: [{ value: 'no', label: 'งานเดี่ยว' }, { value: 'yes', label: 'งานกลุ่ม (นักศึกษาเพิ่มเพื่อนในกลุ่มได้)' }] },
+    { name: 'maxGroupSize', label: 'สมาชิกสูงสุดต่อกลุ่ม', type: 'number', min: 2, max: 20, step: '1', help: 'ใช้เมื่อเป็นงานกลุ่ม' },
     { name: 'dueAt', label: 'กำหนดส่ง (ทุกกลุ่ม)', type: 'datetime-local', full: true }
   ];
   S.sections.forEach(function (s) { fields.push({ name: 'due_' + s.code, label: 'กำหนดส่งเฉพาะ' + s.name + ' (ถ้าต่างจากด้านบน)', type: 'datetime-local' }); });
   fields.push({ name: 'description', label: 'รายละเอียด/โจทย์', type: 'textarea', rows: 5, full: true, maxlength: 5000 });
-  var values = a ? { code: a.code, title: a.title, categoryCode: a.categoryCode, maxScore: a.maxScore, status: a.status, sections: a.sections, submissionMode: a.submissionMode, allowLate: a.allowLate ? 'yes' : 'no', dueAt: a.dueAt, description: a.description } :
-    { status: 'draft', submissionMode: 'online', allowLate: 'yes', sections: S.section ? [S.section] : [] };
+  var values = a ? { code: a.code, title: a.title, categoryCode: a.categoryCode, maxScore: a.maxScore, status: a.status, sections: a.sections, submissionMode: a.submissionMode, allowLate: a.allowLate ? 'yes' : 'no', dueAt: a.dueAt, description: a.description, groupWork: a.groupWork ? 'yes' : 'no', maxGroupSize: a.groupWork ? a.maxGroupSize : 5 } :
+    { status: 'draft', submissionMode: 'online', allowLate: 'yes', sections: S.section ? [S.section] : [], groupWork: 'no', maxGroupSize: 5 };
   if (a) Object.keys(a.sectionDue || {}).forEach(function (k) { values['due_' + k] = a.sectionDue[k]; });
   openForm({
     title: editing ? 'แก้ไขงาน ' + a.code : 'สร้างงานใหม่',
@@ -1872,7 +1969,7 @@ function assignmentForm(a) {
     onSubmit: function (d) {
       var due = {};
       S.sections.forEach(function (s) { if (d['due_' + s.code]) due[s.code] = d['due_' + s.code]; });
-      var payload = { code: d.code, title: d.title, categoryCode: d.categoryCode, maxScore: d.maxScore, status: d.status, sections: d.sections, submissionMode: d.submissionMode, allowLate: d.allowLate === 'yes', dueAt: d.dueAt, sectionDue: due, description: d.description };
+      var payload = { code: d.code, title: d.title, categoryCode: d.categoryCode, maxScore: d.maxScore, status: d.status, sections: d.sections, submissionMode: d.submissionMode, allowLate: d.allowLate === 'yes', dueAt: d.dueAt, sectionDue: due, description: d.description, groupWork: d.groupWork === 'yes', maxGroupSize: d.maxGroupSize || 5 };
       if (editing) payload.id = a.id;
       return api('saveAssignment', payload);
     },
@@ -1941,6 +2038,116 @@ function downloadFile(id, btn) {
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
   }).catch(function (err) { toast(err.message, 'error'); });
+}
+
+/* ---------- วิดีโอ / ภาพ / ลิงก์ YouTube และ Google Drive ---------- */
+function youtubeId(url) {
+  var m = /(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(String(url || ''));
+  return m ? m[1] : '';
+}
+function driveFileId(url) {
+  var u = String(url || '');
+  var m = /drive\.google\.com\/(?:file\/d\/|open\?(?:[^#]*&)?id=|uc\?(?:[^#]*&)?id=)([A-Za-z0-9_-]{10,})/.exec(u) || /docs\.google\.com\/[a-z]+\/d\/([A-Za-z0-9_-]{10,})/.exec(u);
+  return m ? m[1] : '';
+}
+function mediaHtml(sub) {
+  var images = sub.files.filter(function (f) { return f.kind === 'image'; }).map(function (f) { return f.id; }).join(',');
+  var parts = sub.files.map(function (f) {
+    if (f.kind === 'image') return '<button type="button" class="media-btn" data-act="media-image" data-id="' + esc(f.id) + '" data-list="' + esc(images) + '" title="ดูภาพ">🖼 <span>' + esc(f.name) + '</span></button>';
+    if (f.kind === 'video') return '<button type="button" class="media-btn" data-act="media-drive" data-id="' + esc(f.driveId) + '" data-name="' + esc(f.name) + '" title="เล่นวิดีโอ">🎬 <span>' + esc(f.name) + ' · ' + fileSize(f.size) + '</span></button>';
+    return '<a class="media-btn" href="#" data-act="file-download" data-id="' + esc(f.id) + '" title="ดาวน์โหลด">📄 <span>' + esc(f.name) + '</span></a>';
+  }).concat(sub.links.map(function (l) {
+    var yt = youtubeId(l);
+    if (yt) return '<button type="button" class="media-btn" data-act="media-youtube" data-id="' + yt + '" title="เล่น YouTube"><img src="https://i.ytimg.com/vi/' + yt + '/mqdefault.jpg" alt="" loading="lazy"> <span>▶ YouTube</span></button>';
+    var dr = driveFileId(l);
+    if (dr) return '<button type="button" class="media-btn" data-act="media-drive" data-id="' + dr + '" data-name="Google Drive" data-link="' + esc(l) + '" title="เปิดจาก Google Drive">🎬 <span>Google Drive</span></button>';
+    return '<a class="media-btn" href="' + esc(l) + '" target="_blank" rel="noopener">🔗 <span>' + esc(l.replace(/^https:\/\//, '')) + '</span></a>';
+  }));
+  return parts.length ? '<div class="media-row">' + parts.join('') + '</div>' : '';
+}
+function openYoutube(id) {
+  openModal({ title: 'วิดีโอ YouTube', size: 'lg', body: '<div class="video-wrap"><iframe src="https://www.youtube-nocookie.com/embed/' + esc(id) + '?rel=0&autoplay=1" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div><p class="small" style="margin-bottom:0"><a href="https://youtu.be/' + esc(id) + '" target="_blank" rel="noopener">เปิดใน YouTube</a></p>' });
+}
+function openDrive(id, name, link) {
+  openModal({ title: name || 'Google Drive', size: 'lg', body: '<div class="video-wrap"><iframe src="https://drive.google.com/file/d/' + esc(id) + '/preview" allow="autoplay; fullscreen" allowfullscreen></iframe></div>' +
+    '<p class="small muted" style="margin-bottom:0">ถ้าวิดีโอไม่เล่น: ไฟล์อาจยังประมวลผลอยู่ (วิดีโอที่เพิ่งอัปโหลดใช้เวลาสักครู่) หรือบัญชี Google ที่เปิดเบราว์เซอร์นี้ไม่มีสิทธิ์ดูไฟล์ · <a href="' + esc(link || ('https://drive.google.com/file/d/' + id + '/view')) + '" target="_blank" rel="noopener">เปิดใน Google Drive</a></p>' });
+}
+function openImage(fileId, list) {
+  var ids = String(list || fileId).split(',').filter(String);
+  var idx = Math.max(0, ids.indexOf(fileId));
+  var show = function () {
+    var id = ids[idx];
+    el('modal-title').textContent = 'ภาพ ' + (idx + 1) + ' / ' + ids.length;
+    el('modal-body').innerHTML = '<div class="img-view" id="img-view"><div class="spinner"></div></div>' +
+      (ids.length > 1 ? '<div class="btn-row" style="justify-content:center;margin-top:.6rem"><button class="btn sm" type="button" id="img-prev">← ก่อนหน้า</button><button class="btn sm" type="button" id="img-next">ถัดไป →</button></div>' : '');
+    if (ids.length > 1) {
+      el('img-prev').onclick = function () { idx = (idx - 1 + ids.length) % ids.length; show(); };
+      el('img-next').onclick = function () { idx = (idx + 1) % ids.length; show(); };
+    }
+    var paint = function (url) { if (el('img-view')) el('img-view').innerHTML = '<img src="' + url + '" alt="ภาพงานที่ส่ง">'; };
+    if (S.imgCache[id]) { paint(S.imgCache[id]); return; }
+    api('downloadFile', id).then(function (res) {
+      var bin = atob(res.data.data);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      S.imgCache[id] = URL.createObjectURL(new Blob([bytes], { type: res.data.mimeType || 'image/jpeg' }));
+      if (ids[idx] === id) paint(S.imgCache[id]);
+    }).catch(function (err) { if (el('img-view')) el('img-view').innerHTML = '<p class="form-error">' + esc(err.message) + '</p>'; });
+  };
+  openModal({ title: 'ภาพ', size: 'lg', body: '' });
+  show();
+}
+
+/* ---------- คอมเมนต์ ---------- */
+function threadHtml(subId, comments) {
+  return '<ul class="thread" id="thread-' + esc(subId) + '">' + (comments.length ? comments.map(function (c) {
+    var mine = S.user && c.author === S.user.username;
+    return '<li class="' + (c.authorRole === 'teacher' ? 'teacher' : '') + '"><div class="meta"><span><strong>' + esc(c.authorName || c.author) + '</strong>' + (c.authorRole === 'teacher' ? ' · อาจารย์' : '') + '</span><span>' + dateTimeTH(c.createdAt) +
+      (mine || isAdmin() ? ' · <a href="#" data-act="comment-del" data-id="' + esc(c.id) + '" data-sub="' + esc(subId) + '">ลบ</a>' : '') + '</span></div><div class="msg">' + esc(c.message) + '</div></li>';
+  }).join('') : '<li class="muted small" style="background:none;padding:0">ยังไม่มีความคิดเห็น</li>') + '</ul>';
+}
+function commentBlock(sub) {
+  return '<div class="comment-section"><h3 style="margin:.9rem 0 .2rem;font-size:1rem">💬 ความคิดเห็น</h3><div id="thread-wrap-' + esc(sub.id) + '">' + threadHtml(sub.id, sub.comments || []) + '</div>' +
+    '<div class="comment-box"><textarea class="input" id="cmt-' + esc(sub.id) + '" rows="2" maxlength="2000" placeholder="' + (isTeacher() ? 'เขียนความคิดเห็นถึงนักศึกษา' : 'ตอบกลับอาจารย์') + '"></textarea><button class="btn primary" type="button" data-act="comment-send" data-id="' + esc(sub.id) + '">ส่ง</button></div></div>';
+}
+function updateComments(subId, comments) {
+  var wrap = el('thread-wrap-' + subId);
+  if (wrap) wrap.innerHTML = threadHtml(subId, comments);
+  var touch = function (sub) { if (sub && sub.id === subId) sub.comments = comments; };
+  if (S.data.grading && S.data.grading.grading) S.data.grading.grading.rows.forEach(function (r) { touch(r.submission); });
+  if (S.student) S.student.assignments.forEach(function (a) { a.submissions.forEach(touch); });
+  // อัปเดตเฉพาะปุ่มจำนวนความคิดเห็น ไม่วาดตารางใหม่ (คะแนนที่กรอกค้างไว้จะไม่หาย)
+  Array.prototype.forEach.call(document.querySelectorAll('[data-act="review-open"][data-sub="' + subId + '"]'), function (b) { b.textContent = '💬 ความคิดเห็น' + (comments.length ? ' (' + comments.length + ')' : ''); });
+}
+
+/* ---------- อัปโหลดไฟล์ใหญ่/วิดีโอทีละส่วน ---------- */
+function isBigFile(f) { return /^video\//.test(f.type) || /\.(mp4|mov|m4v|webm|mkv|avi|wmv|3gp)$/i.test(f.name) || f.size > 5 * 1048576; }
+function readChunk(blob) {
+  return new Promise(function (resolve, reject) {
+    var r = new FileReader();
+    r.onload = function () { var x = String(r.result || ''); resolve(x.slice(x.indexOf(',') + 1)); };
+    r.onerror = function () { reject(new Error('อ่านไฟล์ไม่สำเร็จ')); };
+    r.readAsDataURL(blob);
+  });
+}
+function chunkedUpload(file, assignmentId, onProgress) {
+  return api('startUpload', { assignmentId: assignmentId, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size }).then(function (res) {
+    var id = res.data.uploadId;
+    var size = res.data.chunkBytes;
+    var send = function (offset, tries) {
+      return readChunk(file.slice(offset, Math.min(offset + size, file.size))).then(function (b64) {
+        return api('uploadChunk', { uploadId: id, offset: offset, data: b64 });
+      }).then(function (r) {
+        onProgress(r.data.received / file.size);
+        return r.data.done ? r.data.fileId : send(r.data.received, 0);
+      }, function (err) {
+        if (tries < 3 && !/หมดเวลา|ไม่พบการอัปโหลด|ไม่อนุญาต|ใหญ่เกิน/.test(err.message)) return new Promise(function (ok) { setTimeout(ok, 1500 * (tries + 1)); }).then(function () { return send(offset, tries + 1); });
+        throw err;
+      });
+    };
+    onProgress(0);
+    return send(0, 0);
+  });
 }
 
 function flagBadge(flags) {
@@ -2019,6 +2226,28 @@ var ACTIONS = {
   'session-edit': function (t) { var s = item('session', t.getAttribute('data-id')); if (s) sessionForm(s); },
   'present-toggle': function () { document.body.classList.toggle('presenting'); },
   'spot-check': function () { spotCheck(); },
+  'media-youtube': function (t) { openYoutube(t.getAttribute('data-id')); },
+  'media-drive': function (t) { openDrive(t.getAttribute('data-id'), t.getAttribute('data-name'), t.getAttribute('data-link')); },
+  'media-image': function (t) { openImage(t.getAttribute('data-id'), t.getAttribute('data-list')); },
+  'review-open': function (t) { openReview(t.getAttribute('data-id')); },
+  'comment-send': function (t) {
+    var subId = t.getAttribute('data-id');
+    var box = el('cmt-' + subId);
+    var msg = box ? box.value.trim() : '';
+    if (!msg) { toast('กรุณาพิมพ์ข้อความ', 'warn'); return; }
+    withButton(t, api('addComment', { submissionId: subId, message: msg })).then(function (res) {
+      box.value = '';
+      updateComments(subId, res.data.comments);
+      toast(res.message, 'success');
+    }).catch(function (err) { toast(err.message, 'error'); });
+  },
+  'comment-del': function (t) {
+    var subId = t.getAttribute('data-sub');
+    confirmBox('ลบความคิดเห็นนี้?').then(function (yes) {
+      if (!yes) return;
+      api('deleteComment', t.getAttribute('data-id')).then(function (res) { updateComments(subId, res.data.comments); }).catch(function (err) { toast(err.message, 'error'); });
+    });
+  },
   'spot-ok': function (t) { var li = el('spot-' + t.getAttribute('data-id')); if (li) li.querySelector('.btn-row').innerHTML = badge('present', 'ยืนยันตัวแล้ว'); },
   'spot-absent': function (t) {
     var code = t.getAttribute('data-id');
