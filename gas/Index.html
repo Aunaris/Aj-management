@@ -1628,12 +1628,13 @@ function showMyAssignment(id) {
     fields: [
       { name: 'files', label: 'ไฟล์งาน วิดีโอ หรือภาพ (เลือกได้หลายไฟล์)', type: 'file', multiple: true, full: true, noSizeCheck: true, accept: 'video/*,image/*,.pdf,.zip,.psd,.ai,.fla,.tvpp,.kra,.clip,.gif,.mp4,.mov',
         help: 'วิดีโอไม่เกิน ' + maxVideo + ' MB ต่อไฟล์ (ระบบอัปโหลดทีละส่วนให้อัตโนมัติ) · ภาพ/ไฟล์อื่นรวมไม่เกิน ' + S.settings.maxUploadMB + ' MB' },
-      { name: 'links', label: 'ลิงก์ YouTube / Google Drive / อื่น ๆ (บรรทัดละ 1 ลิงก์)', type: 'textarea', full: true, rows: 2, placeholder: 'https://youtu.be/xxxxxxxxxxx', help: 'ลิงก์ YouTube และ Google Drive อาจารย์กดเล่นในระบบได้ทันที (ไฟล์ใน Drive ต้องแชร์แบบ "ทุกคนที่มีลิงก์")' },
+      { name: 'links', label: 'ลิงก์ YouTube / Google Drive / อื่น ๆ (บรรทัดละ 1 ลิงก์)', type: 'textarea', full: true, rows: 2, placeholder: 'https://youtu.be/xxxxxxxxxxx', help: 'ลิงก์ YouTube และ Google Drive อาจารย์กดเปิดดูในระบบได้ทันที' },
       { name: 'note', label: 'หมายเหตุถึงอาจารย์', type: 'textarea', full: true, rows: 2, maxlength: 1000 }
     ],
     onReady: function (form) {
       var q = el('member-q');
       if (q) q.oninput = function () { var v = q.value.toLowerCase(); Array.prototype.forEach.call(document.querySelectorAll('#members-list label'), function (l) { l.hidden = v && l.getAttribute('data-q').indexOf(v) < 0; }); };
+      form.querySelector('[data-field="links"]').insertAdjacentHTML('beforeend', '<div class="notice" style="margin:.4rem 0 0">⚠️ <strong>สำคัญ:</strong> ก่อนวางลิงก์ ต้องตั้งค่าการแชร์ไฟล์/โฟลเดอร์เป็น <strong>"ทุกคนที่มีลิงก์" (Anyone with the link)</strong> เท่านั้น ถ้าตั้งเป็น "จำกัด" อาจารย์จะเปิดดูงานไม่ได้และอาจถือว่ายังไม่ได้ส่งงาน<br><span class="small">Google Drive: คลิกขวาที่ไฟล์ › แชร์ › การเข้าถึงทั่วไป › เลือก "ทุกคนที่มีลิงก์" › คัดลอกลิงก์ · YouTube: ตั้งเป็น "สาธารณะ" หรือ "ไม่เป็นสาธารณะ (Unlisted)" ห้ามตั้งเป็น "ส่วนตัว"</span></div>');
       form.insertAdjacentHTML('beforeend', '<div id="upload-progress" hidden><div class="small" id="upload-label"></div><div class="progress"><span id="upload-bar"></span></div></div>');
     },
     validate: function (data) {
