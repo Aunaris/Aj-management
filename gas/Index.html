@@ -1603,8 +1603,11 @@ function showMyAssignment(id) {
   var d = S.student;
   var late = a.due && d.now > a.due;
   var canSubmit = a.submissionMode === 'online' && a.status === 'published' && !a.grade && (!late || a.allowLate);
+  var canEdit = canEditSubmission(a);
   var history = a.submissions.length ? a.submissions.map(function (s, i) {
     return '<li style="display:block"><div><strong>ครั้งที่ ' + s.version + '</strong> · ' + dateTimeTH(s.submittedAt) + (s.isLate ? ' ' + badge('late', 'ล่าช้า') : '') +
+      (s.editedAt ? ' <span class="cell-sub" style="display:inline">· แก้ไขล่าสุด ' + dateTimeTH(s.editedAt) + '</span>' : '') +
+      (i === 0 && canEdit ? ' <button class="btn sm" type="button" data-act="sub-edit" data-id="' + esc(a.id) + '">✏️ แก้ไขงานที่ส่ง</button>' : '') +
       (s.members.length > 1 ? '<div class="group-tag">👥 ' + esc(s.members.map(function (m) { return m.fullName; }).join(', ')) + '</div>' : '') + '</div>' +
       mediaHtml(s) + (s.note ? '<div class="cell-sub">หมายเหตุ: ' + esc(s.note) + '</div>' : '') + (i === 0 ? commentBlock(s) : '') + '</li>';
   }).join('') : '';
@@ -1617,7 +1620,8 @@ function showMyAssignment(id) {
     (a.description ? '<div style="white-space:pre-line;margin-bottom:1rem">' + esc(a.description) + '</div>' : '') + grade +
     (history ? '<h3 style="margin:.8rem 0 .3rem;font-size:1rem">ประวัติการส่ง</h3><ul class="list">' + history + '</ul>' : '') +
     (!canSubmit ? '<p class="muted">' + (a.grade ? 'งานนี้ได้รับคะแนนแล้ว' : a.submissionMode !== 'online' ? 'งานนี้ส่งในห้องเรียน' : a.status === 'closed' ? 'ปิดรับงานแล้ว' : late ? 'เลยกำหนดส่งและไม่รับงานล่าช้า' : '') + '</p>' :
-      '<h3 style="margin:1rem 0 .5rem;font-size:1rem">' + (a.submissions.length ? 'ส่งงานใหม่ (ครั้งที่ ' + (a.submissions[0].version + 1) + ')' : 'ส่งงาน') + '</h3>' + (late ? '<div class="notice">เลยกำหนดส่งแล้ว งานจะถูกบันทึกว่าส่งล่าช้า</div>' : '') + members);
+      '<h3 style="margin:1rem 0 .5rem;font-size:1rem">' + (a.submissions.length ? 'ส่งงานใหม่ (ครั้งที่ ' + (a.submissions[0].version + 1) + ')' : 'ส่งงาน') + '</h3>' +
+      (canEdit ? '<p class="muted small">ต้องการแก้ไขงานเดิม (ลบ/เพิ่มไฟล์ แก้ลิงก์) โดยไม่นับเป็นการส่งครั้งใหม่ กดปุ่ม <strong>✏️ แก้ไขงานที่ส่ง</strong> ด้านบน — แก้ได้จนถึงกำหนดส่ง</p>' : '') + (late ? '<div class="notice">เลยกำหนดส่งแล้ว งานจะถูกบันทึกว่าส่งล่าช้า</div>' : '') + members);
   if (!canSubmit) { openModal({ title: a.code + ' · ' + a.title, body: intro, size: 'lg' }); return; }
   var maxVideo = Number(S.settings.maxVideoMB) || 500;
   openForm({
@@ -1651,24 +1655,88 @@ function showMyAssignment(id) {
     },
     onSubmit: function (data) {
       var members = Array.prototype.map.call(document.querySelectorAll('.member-check:checked'), function (x) { return x.value; });
-      var big = data.files.filter(isBigFile);
-      var small = data.files.filter(function (f) { return !isBigFile(f); });
-      var uploaded = [];
-      var box = el('upload-progress');
-      var step = function (i) {
-        if (i >= big.length) return Promise.resolve();
-        var f = big[i];
-        box.hidden = false;
-        return chunkedUpload(f, a.id, function (p) {
-          el('upload-label').textContent = 'กำลังอัปโหลด ' + f.name + ' (' + (i + 1) + '/' + big.length + ') ' + Math.round(p * 100) + '% — อย่าปิดหน้านี้';
-          el('upload-bar').style.width = Math.round(p * 100) + '%';
-        }).then(function (fileId) { uploaded.push(fileId); return step(i + 1); });
-      };
-      return step(0).then(function () {
-        if (box) el('upload-label').textContent = 'กำลังบันทึกงาน';
-        return readUploads(small);
-      }).then(function (files) {
-        return api('submitAssignment', { assignmentId: a.id, links: data.links, note: data.note, files: files, uploadedFileIds: uploaded, members: members });
+      return uploadAll(data.files, a.id).then(function (up) {
+        return api('submitAssignment', { assignmentId: a.id, links: data.links, note: data.note, files: up.files, uploadedFileIds: up.uploaded, members: members });
+      });
+    },
+    after: function (res) { S.student = res.data.student; S.dataKey = {}; refreshView(); }
+  });
+}
+
+/** อัปโหลดวิดีโอใหญ่ทีละส่วน แล้วอ่านไฟล์เล็กเป็น base64 → { uploaded: [fileId], files: [...] } */
+function uploadAll(fileList, assignmentId) {
+  var big = fileList.filter(isBigFile);
+  var small = fileList.filter(function (f) { return !isBigFile(f); });
+  var uploaded = [];
+  var box = el('upload-progress');
+  var step = function (i) {
+    if (i >= big.length) return Promise.resolve();
+    var f = big[i];
+    box.hidden = false;
+    return chunkedUpload(f, assignmentId, function (p) {
+      el('upload-label').textContent = 'กำลังอัปโหลด ' + f.name + ' (' + (i + 1) + '/' + big.length + ') ' + Math.round(p * 100) + '% — อย่าปิดหน้านี้';
+      el('upload-bar').style.width = Math.round(p * 100) + '%';
+    }).then(function (fileId) { uploaded.push(fileId); return step(i + 1); });
+  };
+  return step(0).then(function () {
+    if (box && !box.hidden) el('upload-label').textContent = 'กำลังบันทึกงาน';
+    return readUploads(small);
+  }).then(function (files) { return { uploaded: uploaded, files: files }; });
+}
+
+/** แก้ไขงานที่ส่งล่าสุดได้ถ้า: ส่งออนไลน์ เปิดรับงานอยู่ ยังไม่ได้คะแนน และยังไม่เลยกำหนดส่ง */
+function canEditSubmission(a) {
+  var d = S.student;
+  return !!(a && d && a.submissions.length && a.submissionMode === 'online' && a.status === 'published' && !a.grade && (!a.due || d.now <= a.due));
+}
+
+function editMySubmission(id) {
+  var a = item('myassignment', id) || (S.student ? S.student.assignments.filter(function (x) { return x.id === id; })[0] : null);
+  if (!canEditSubmission(a)) { toast('แก้ไขงานนี้ไม่ได้แล้ว (เลยกำหนดส่งหรือได้รับคะแนนแล้ว)', 'warn'); return; }
+  var sub = a.submissions[0];
+  var d = S.student;
+  var maxVideo = Number(S.settings.maxVideoMB) || 500;
+  var current = sub.members.map(function (m) { return m.studentCode; });
+  var existing = sub.files.length ? '<div class="members-box"><strong>ไฟล์ที่ส่งไว้</strong> <span class="muted small">(เอาเครื่องหมายถูกออก = ลบไฟล์นั้นเมื่อกดบันทึก กู้คืนไม่ได้)</span><div class="members-list" style="max-height:none">' +
+    sub.files.map(function (f) { return '<label><input type="checkbox" class="keep-file" value="' + esc(f.id) + '" checked> ' + (f.kind === 'video' ? '🎬 ' : f.kind === 'image' ? '🖼 ' : '📄 ') + esc(f.name) + ' <span class="muted small">' + fileSize(f.size) + '</span></label>'; }).join('') + '</div></div>' : '';
+  var members = a.groupWork ? '<div class="members-box"><strong>👥 สมาชิกในกลุ่ม</strong> <span class="muted small">(สูงสุด ' + a.maxGroupSize + ' คนรวมตัวคุณ)</span>' +
+    '<input class="input" id="member-q" type="search" placeholder="ค้นหารหัส/ชื่อเพื่อน" style="margin-top:.4rem"><div class="members-list" id="members-list">' +
+    (d.classmates || []).map(function (c) { return '<label data-q="' + esc((c.studentCode + ' ' + c.fullName).toLowerCase()) + '"><input type="checkbox" class="member-check" value="' + esc(c.studentCode) + '"' + (current.indexOf(c.studentCode) >= 0 ? ' checked' : '') + '> ' + esc(c.studentCode) + ' ' + esc(c.fullName) + '</label>'; }).join('') + '</div></div>' : '';
+  openForm({
+    title: '✏️ แก้ไขงาน ' + a.code + ' (ครั้งที่ ' + sub.version + ')',
+    size: 'lg',
+    intro: '<div class="notice">แก้ไขได้จนถึงกำหนดส่ง ' + (a.due ? dateTimeTH(a.due) : '') + ' · การแก้ไขไม่นับเป็นการส่งครั้งใหม่ และเวลาส่งเดิมยังคงอยู่</div>' + existing + members,
+    submitText: 'บันทึกการแก้ไข',
+    values: { links: sub.links.join('\n'), note: sub.note || '' },
+    fields: [
+      { name: 'files', label: 'เพิ่มไฟล์ วิดีโอ หรือภาพ', type: 'file', multiple: true, full: true, noSizeCheck: true, accept: 'video/*,image/*,.pdf,.zip,.psd,.ai,.fla,.tvpp,.kra,.clip,.gif,.mp4,.mov',
+        help: 'วิดีโอไม่เกิน ' + maxVideo + ' MB ต่อไฟล์ · ภาพ/ไฟล์อื่นรวมไม่เกิน ' + S.settings.maxUploadMB + ' MB' },
+      { name: 'links', label: 'ลิงก์ (บรรทัดละ 1 ลิงก์)', type: 'textarea', full: true, rows: 2, help: 'ต้องแชร์แบบ "ทุกคนที่มีลิงก์" เท่านั้น' },
+      { name: 'note', label: 'หมายเหตุถึงอาจารย์', type: 'textarea', full: true, rows: 2, maxlength: 1000 }
+    ],
+    onReady: function (form) {
+      var q = el('member-q');
+      if (q) q.oninput = function () { var v = q.value.toLowerCase(); Array.prototype.forEach.call(document.querySelectorAll('#members-list label'), function (l) { l.hidden = v && l.getAttribute('data-q').indexOf(v) < 0; }); };
+      form.insertAdjacentHTML('beforeend', '<div id="upload-progress" hidden><div class="small" id="upload-label"></div><div class="progress"><span id="upload-bar"></span></div></div>');
+    },
+    validate: function (data) {
+      var links = data.links.split(/\s+/).filter(String);
+      var keep = document.querySelectorAll('.keep-file:checked').length;
+      if (!data.files.length && !links.length && !keep) return 'งานต้องมีไฟล์ วิดีโอ ภาพ หรือลิงก์อย่างน้อย 1 รายการ';
+      for (var i = 0; i < links.length; i++) if (!/^https:\/\/\S{4,}$/.test(links[i])) return 'ลิงก์ต้องขึ้นต้นด้วย https:// : ' + links[i];
+      if (data.files.length > 20) return 'แนบไฟล์ได้ไม่เกิน 20 ไฟล์';
+      var small = data.files.filter(function (f) { return !isBigFile(f); }).reduce(function (t, f) { return t + f.size; }, 0);
+      if (small > (Number(S.settings.maxUploadMB) || 20) * 1048576) return 'ภาพ/ไฟล์ขนาดเล็กรวมกันเกิน ' + S.settings.maxUploadMB + ' MB';
+      var tooBig = data.files.filter(function (f) { return isBigFile(f) && f.size > maxVideo * 1048576; })[0];
+      if (tooBig) return tooBig.name + ' ใหญ่เกิน ' + maxVideo + ' MB';
+      if (a.groupWork && document.querySelectorAll('.member-check:checked').length > a.maxGroupSize - 1) return 'เลือกสมาชิกได้ไม่เกิน ' + (a.maxGroupSize - 1) + ' คน';
+      return '';
+    },
+    onSubmit: function (data) {
+      var keep = Array.prototype.map.call(document.querySelectorAll('.keep-file:checked'), function (x) { return x.value; });
+      var members = Array.prototype.map.call(document.querySelectorAll('.member-check:checked'), function (x) { return x.value; });
+      return uploadAll(data.files, a.id).then(function (up) {
+        return api('editSubmission', { submissionId: sub.id, links: data.links, note: data.note, keepFileIds: keep, files: up.files, uploadedFileIds: up.uploaded, members: members });
       });
     },
     after: function (res) { S.student = res.data.student; S.dataKey = {}; refreshView(); }
@@ -2012,11 +2080,11 @@ function teacherForm(t) {
       { name: 'username', label: 'ชื่อผู้ใช้', required: true, maxlength: 30, autocomplete: 'off', help: 'ภาษาอังกฤษ ขึ้นต้นด้วยตัวอักษร เช่น piriya' },
       { name: 'fullName', label: 'ชื่อ-สกุล', required: true, maxlength: 120 },
       { name: 'status', label: 'สถานะ', type: 'select', options: mapOptions(S.meta.userStatus) },
-      { name: 'password', label: editing ? 'ตั้งรหัสผ่านใหม่' : 'รหัสผ่าน', type: 'password', required: !editing, autocomplete: 'new-password', help: editing ? 'เว้นว่างหากไม่เปลี่ยน' : 'อย่างน้อย ' + S.meta.minPasswordLength + ' ตัวอักษร' }
+      { name: 'password', label: editing ? 'ตั้งรหัสผ่านใหม่' : 'รหัสผ่าน', type: 'password', required: !editing, autocomplete: 'new-password', help: editing ? 'เว้นว่างหากไม่เปลี่ยน' : 'อย่างน้อย ' + S.meta.teacherMinPassword + ' ตัวอักษร' }
     ],
     validate: function (d) {
       if (!/^[A-Za-z][A-Za-z0-9._-]{2,29}$/.test(d.username)) return 'ชื่อผู้ใช้ต้องขึ้นต้นด้วยตัวอักษรภาษาอังกฤษ ยาว 3–30 ตัว';
-      if (d.password && d.password.length < S.meta.minPasswordLength) return 'รหัสผ่านต้องมีอย่างน้อย ' + S.meta.minPasswordLength + ' ตัวอักษร';
+      if (d.password && d.password.length < S.meta.teacherMinPassword) return 'รหัสผ่านต้องมีอย่างน้อย ' + S.meta.teacherMinPassword + ' ตัวอักษร';
       return '';
     },
     onSubmit: function (d) { if (editing) d.id = t.id; return api('saveTeacher', d); },
@@ -2307,6 +2375,7 @@ var ACTIONS = {
   },
   'file-download': function (t) { downloadFile(t.getAttribute('data-id'), t.tagName === 'BUTTON' ? t : null); },
   'my-assignment': function (t) { showMyAssignment(t.getAttribute('data-id')); },
+  'sub-edit': function (t) { editMySubmission(t.getAttribute('data-id')); },
   'section-new': function () { sectionForm(null); },
   'section-edit': function (t) { var x = item('section', t.getAttribute('data-id')); if (x) sectionForm(x); },
   'section-delete': function (t) { var x = item('section', t.getAttribute('data-id')); if (x) confirmAndRun('ลบ' + x.name + ' และคาบเรียนทั้งหมดของกลุ่มนี้?', t, 'deleteSection', [x.id], function (res) { setSections(res.data.items); refreshView(); }); },
@@ -2390,18 +2459,41 @@ el('login-form').addEventListener('submit', function (e) {
   var username = el('login-username').value.trim();
   var password = el('login-password').value;
   if (!username || !password) { box.textContent = 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน'; box.hidden = false; return; }
-  withButton(el('login-submit'), serverCall('login', [username, password])).then(function (res) {
+  withButton(el('login-submit'), DEVICE_READY.then(function () { return serverCall('login', [username, password, S.deviceHash]); })).then(function (res) {
     S.token = res.data.token;
+    rememberToken(S.token);
     el('login-password').value = '';
     hidePasswords(el('login-form'));
-    applyBootstrap(res.data.bootstrap);
-    el('login-view').hidden = true;
-    el('public-view').hidden = true;
-    el('app').hidden = false;
+    enterApp(res.data.bootstrap);
     toast('ยินดีต้อนรับ ' + S.user.fullName, 'success');
-    navigate(S.user.mustChange ? 'account' : S.startCode && !isTeacher() ? 'checkin' : isTeacher() ? 'dashboard' : 'home');
   }).catch(function (err) { box.textContent = err.message; box.hidden = false; });
 });
+
+function enterApp(bootstrap) {
+  applyBootstrap(bootstrap);
+  el('login-view').hidden = true;
+  el('public-view').hidden = true;
+  el('app').hidden = false;
+  navigate(S.user.mustChange ? 'account' : S.startCode && !isTeacher() ? 'checkin' : isTeacher() ? 'dashboard' : 'home');
+}
+
+/* เก็บโทเคนไว้ใน URL ของหน้า (ไม่ใช้ localStorage) เพื่อให้รีเฟรชแล้วยังอยู่ในระบบ */
+function rememberToken(token) {
+  try { if (google.script.history) google.script.history.replace(null, token ? { s: token } : {}, ''); } catch (err) { /* เบราว์เซอร์ไม่รองรับ */ }
+}
+
+function resumeLogin(token) {
+  showLoading('กำลังกลับเข้าสู่ระบบ');
+  DEVICE_READY.then(function () { return serverCall('resumeSession', [token, S.deviceHash]); }).then(function (res) {
+    hideLoading();
+    S.token = token;
+    enterApp(res.data);
+  }).catch(function () {
+    hideLoading();
+    rememberToken('');
+    showLogin();
+  });
+}
 
 function applyBootstrap(b) {
   S.user = b.user;
@@ -2441,6 +2533,7 @@ function doLogout() {
 function resetSession() {
   stopTimers();
   S.token = '';
+  rememberToken('');
   S.user = null;
   S.data = {};
   S.reg = {};
@@ -2513,12 +2606,14 @@ new MutationObserver(function (list) {
 }).observe(document.body, { childList: true, subtree: true });
 
 /* ---------- Start ---------- */
-computeDeviceHash().then(function (h) { S.deviceHash = h; });
+var DEVICE_READY = computeDeviceHash().then(function (h) { S.deviceHash = h; }, function () { S.deviceHash = ''; });
 serverCall('getPublicInfo', []).then(function (res) { S.publicInfo = res.data; renderPublicSchedule(); }).catch(function () { /* หน้าเข้าสู่ระบบยังใช้งานได้ */ });
 if (google.script.url && google.script.url.getLocation) {
   google.script.url.getLocation(function (loc) {
     var code = loc && loc.parameter && loc.parameter.checkin ? String(loc.parameter.checkin).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) : '';
+    var saved = loc && loc.parameter && loc.parameter.s ? String(loc.parameter.s).replace(/[^a-f0-9]/g, '').slice(0, 64) : '';
     if (code && !S.token) { S.startCode = code; showPublicCheckin(code); }
+    else if (saved.length === 64 && !S.token) resumeLogin(saved);
   });
 }
 el('login-username').focus();

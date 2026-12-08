@@ -29,6 +29,8 @@ const CONFIG = {
   TEACHER_NAME: 'อาจารย์ปวริศา จันทราช',
   STUDENT_DEFAULT_PASSWORD: '123456',
   MIN_PASSWORD_LENGTH: 8,
+  STUDENT_MIN_PASSWORD_LENGTH: 6,
+  SESSION_DAYS: 14,
   TIMEZONE: 'Asia/Bangkok',
   UTC_OFFSET_HOURS: 7,
   SESSION_TTL_SECONDS: 21600,
@@ -116,7 +118,7 @@ const CONFIG = {
     Sessions: ['id', 'sectionCode', 'week', 'sessionDate', 'startTime', 'endTime', 'room', 'title', 'clo', 'status', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'],
     Attendance: ['id', 'sessionId', 'studentCode', 'status', 'checkinAt', 'method', 'deviceHash', 'note', 'updatedBy', 'updatedAt', 'flags'],
     Assignments: ['id', 'code', 'title', 'description', 'categoryCode', 'maxScore', 'sectionScope', 'dueAt', 'sectionDue', 'submissionMode', 'allowLate', 'status', 'createdBy', 'createdAt', 'updatedAt', 'groupWork', 'maxGroupSize'],
-    Submissions: ['id', 'assignmentId', 'studentCode', 'version', 'submittedAt', 'isLate', 'fileIds', 'links', 'note', 'createdAt', 'members'],
+    Submissions: ['id', 'assignmentId', 'studentCode', 'version', 'submittedAt', 'isLate', 'fileIds', 'links', 'note', 'createdAt', 'members', 'editedAt'],
     Comments: ['id', 'submissionId', 'assignmentId', 'authorRole', 'author', 'authorName', 'message', 'createdAt'],
     Grades: ['id', 'assignmentId', 'studentCode', 'score', 'feedback', 'status', 'gradedBy', 'gradedAt', 'publishedAt'],
     Files: ['id', 'name', 'mimeType', 'size', 'driveId', 'url', 'submissionId', 'assignmentId', 'studentCode', 'createdAt'],
@@ -170,7 +172,7 @@ function setupSystem() {
 }
 
 function ensureSetup_() {
-  if (CacheService.getScriptCache().get('setup:v3')) return;
+  if (CacheService.getScriptCache().get('setup:v4')) return;
   runSetup_();
 }
 
@@ -182,7 +184,7 @@ function runSetup_() {
     ensureDefaultSections_();
     Object.keys(CONFIG.FOLDERS).forEach(function (key) { subFolder_(key); });
   });
-  CacheService.getScriptCache().put('setup:v3', '1', 21600);
+  CacheService.getScriptCache().put('setup:v4', '1', 21600);
 }
 
 function assertConfigured_() {
@@ -254,35 +256,92 @@ function initSheets_() {
  * ========================================================================== */
 const SESSION_EXPIRED_MSG = 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่';
 
-function createSession_(kind, id) {
+/**
+ * เซสชันเก็บ 2 ชั้น: CacheService (เร็ว) + ScriptProperties (ถาวร ไม่ถูกล้างกลางคัน)
+ * อายุแบบต่ออายุอัตโนมัติ SESSION_DAYS วันนับจากการใช้งานล่าสุด
+ */
+function createSession_(kind, id, deviceHash) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  CacheService.getScriptCache().put('sess:' + token, JSON.stringify({ kind: kind, id: id, t: Date.now() }), CONFIG.SESSION_TTL_SECONDS);
+  const s = { kind: kind, id: id, t: Date.now(), d: String(deviceHash || '').slice(0, 64) };
+  saveSession_(token, s);
+  purgeSessions_();
   return token;
+}
+
+function saveSession_(token, s) {
+  const raw = JSON.stringify(s);
+  CacheService.getScriptCache().put('sess:' + token, raw, CONFIG.SESSION_TTL_SECONDS);
+  PropertiesService.getScriptProperties().setProperty('sess:' + token, raw);
+}
+
+function loadSession_(token) {
+  if (!token || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null;
+  const cache = CacheService.getScriptCache();
+  let raw = cache.get('sess:' + token);
+  if (!raw) {
+    raw = PropertiesService.getScriptProperties().getProperty('sess:' + token);
+    if (!raw) return null;
+    cache.put('sess:' + token, raw, CONFIG.SESSION_TTL_SECONDS);
+  }
+  const s = JSON.parse(raw);
+  if (Date.now() - (s.t || 0) > CONFIG.SESSION_DAYS * 86400000) { dropSession_(token); return null; }
+  return s;
+}
+
+function dropSession_(token) {
+  CacheService.getScriptCache().remove('sess:' + token);
+  PropertiesService.getScriptProperties().deleteProperty('sess:' + token);
+}
+
+/** ลบเซสชันที่หมดอายุ (ทำไม่เกินชั่วโมงละครั้ง) */
+function purgeSessions_() {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('sess:purged')) return;
+  cache.put('sess:purged', '1', 3600);
+  const props = PropertiesService.getScriptProperties();
+  const all = props.getProperties();
+  const limit = Date.now() - CONFIG.SESSION_DAYS * 86400000;
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf('sess:') !== 0) return;
+    try { if ((JSON.parse(all[k]).t || 0) < limit) props.deleteProperty(k); } catch (err) { props.deleteProperty(k); }
+  });
 }
 
 /** ตรวจสิทธิ์ทุกคำขอ: allowMustChange = ยอมให้นักศึกษาที่ยังไม่เปลี่ยนรหัสผ่านเรียกได้ */
 function auth_(token, roles, allowMustChange) {
-  if (!token || typeof token !== 'string' || token.length > 80) throw appError_(SESSION_EXPIRED_MSG, 'SESSION_EXPIRED');
-  const cache = CacheService.getScriptCache();
-  const raw = cache.get('sess:' + token);
-  if (!raw) throw appError_(SESSION_EXPIRED_MSG, 'SESSION_EXPIRED');
-  const s = JSON.parse(raw);
+  const s = loadSession_(token);
+  if (!s) throw appError_(SESSION_EXPIRED_MSG, 'SESSION_EXPIRED');
   let user;
   if (s.kind === 'admin') {
     user = mainTeacher_();
   } else if (s.kind === 'teacher') {
     const row = findById_('Teachers', s.id);
-    if (!row || row.status !== 'active') { cache.remove('sess:' + token); throw appError_('บัญชีนี้ถูกปิดการใช้งาน', 'SESSION_EXPIRED'); }
+    if (!row || row.status !== 'active') { dropSession_(token); throw appError_('บัญชีนี้ถูกปิดการใช้งาน', 'SESSION_EXPIRED'); }
     user = { id: row.id, username: row.username, fullName: row.fullName, role: 'teacher', builtin: false };
   } else {
     const st = findById_('Students', s.id);
-    if (!st || st.status !== 'active') { cache.remove('sess:' + token); throw appError_('บัญชีนักศึกษานี้ถูกปิดการใช้งาน', 'SESSION_EXPIRED'); }
+    if (!st || st.status !== 'active') { dropSession_(token); throw appError_('บัญชีนักศึกษานี้ถูกปิดการใช้งาน', 'SESSION_EXPIRED'); }
     user = studentUser_(st);
   }
   if (roles && roles.indexOf(user.role) < 0) throw appError_('คุณไม่มีสิทธิ์ใช้งานส่วนนี้');
   if (user.role === 'student' && user.mustChange && !allowMustChange) throw appError_('กรุณาเปลี่ยนรหัสผ่านก่อนใช้งาน', 'MUST_CHANGE_PASSWORD');
-  if (!s.t || Date.now() - s.t > 30 * 60000) { s.t = Date.now(); cache.put('sess:' + token, JSON.stringify(s), CONFIG.SESSION_TTL_SECONDS); }
+  if (Date.now() - (s.t || 0) > 30 * 60000) { s.t = Date.now(); saveSession_(token, s); }
   return user;
+}
+
+/** กลับเข้าใช้งานต่อหลังรีเฟรชหน้า (ต้องเป็นอุปกรณ์เดิมที่เข้าสู่ระบบ) */
+function resumeSession(token, deviceHash) {
+  return handle_(function () {
+    const s = loadSession_(token);
+    if (!s) throw appError_(SESSION_EXPIRED_MSG, 'SESSION_EXPIRED');
+    if (s.d && s.d !== String(deviceHash || '')) throw appError_('กรุณาเข้าสู่ระบบใหม่บนอุปกรณ์นี้', 'SESSION_EXPIRED');
+    const user = auth_(token, null, true);
+    return ok_(buildBootstrap_(user));
+  });
+}
+
+function minPassword_(role) {
+  return role === 'student' ? CONFIG.STUDENT_MIN_PASSWORD_LENGTH : CONFIG.MIN_PASSWORD_LENGTH;
 }
 
 function mainTeacher_() {
@@ -298,7 +357,7 @@ const TEACHERS_ = ['admin', 'teacher'];
 /* ============================================================================
  * Login / Logout
  * ========================================================================== */
-function login(username, password) {
+function login(username, password, deviceHash) {
   return handle_(function () {
     ensureSetup_();
     const name = String(username || '').trim();
@@ -339,7 +398,7 @@ function login(username, password) {
       throw appError_('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
     }
     cache.remove(failKey);
-    const token = createSession_(kind, id);
+    const token = createSession_(kind, id, deviceHash);
     audit_(user, 'login', 'Auth', id, 'เข้าสู่ระบบ');
     return ok_({ token: token, bootstrap: buildBootstrap_(user) }, 'เข้าสู่ระบบสำเร็จ');
   });
@@ -347,10 +406,9 @@ function login(username, password) {
 
 function logout(token) {
   return handle_(function () {
-    const cache = CacheService.getScriptCache();
-    if (token && typeof token === 'string' && token.length <= 80) {
-      if (cache.get('sess:' + token)) audit_({ username: 'session' }, 'logout', 'Auth', '', 'ออกจากระบบ');
-      cache.remove('sess:' + token);
+    if (loadSession_(token)) {
+      audit_({ username: 'session' }, 'logout', 'Auth', '', 'ออกจากระบบ');
+      dropSession_(token);
     }
     return ok_({}, 'ออกจากระบบแล้ว');
   });
@@ -375,7 +433,7 @@ function buildBootstrap_(user) {
     meta: {
       days: CONFIG.DAYS, categories: CONFIG.CATEGORIES, clos: CONFIG.CLOS, sessionStatus: CONFIG.SESSION_STATUS,
       attendanceStatus: CONFIG.ATTENDANCE_STATUS, assignmentStatus: CONFIG.ASSIGNMENT_STATUS, submissionMode: CONFIG.SUBMISSION_MODE,
-      gradeStatus: CONFIG.GRADE_STATUS, roles: CONFIG.ROLES, userStatus: CONFIG.USER_STATUS, minPasswordLength: CONFIG.MIN_PASSWORD_LENGTH,
+      gradeStatus: CONFIG.GRADE_STATUS, roles: CONFIG.ROLES, userStatus: CONFIG.USER_STATUS, minPasswordLength: minPassword_(user.role), teacherMinPassword: CONFIG.MIN_PASSWORD_LENGTH,
       qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS, fileSharing: CONFIG.FILE_SHARING, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES
     }
   };
@@ -412,7 +470,8 @@ function changeMyPassword(token, data) {
     const next = String(d.newPassword || '');
     const confirm = String(d.confirmPassword || '');
     if (!current || !next || !confirm) throw appError_('กรุณากรอกข้อมูลให้ครบ');
-    if (next.length < CONFIG.MIN_PASSWORD_LENGTH) throw appError_('รหัสผ่านใหม่ต้องมีอย่างน้อย ' + CONFIG.MIN_PASSWORD_LENGTH + ' ตัวอักษร');
+    const minLen = minPassword_(user.role);
+    if (next.length < minLen) throw appError_('รหัสผ่านใหม่ต้องมีอย่างน้อย ' + minLen + ' ตัวอักษร');
     if (next.length > 100) throw appError_('รหัสผ่านยาวเกินไป');
     if (next !== confirm) throw appError_('ยืนยันรหัสผ่านไม่ตรงกัน');
     if (next === CONFIG.STUDENT_DEFAULT_PASSWORD) throw appError_('ห้ามใช้รหัสผ่านเริ่มต้นเป็นรหัสผ่านใหม่');
@@ -1284,6 +1343,82 @@ function submitAssignment(token, data) {
   });
 }
 
+/** แก้ไขงานที่ส่งแล้ว (ไฟล์/ลิงก์/หมายเหตุ/สมาชิก) ได้จนถึงกำหนดส่ง — ไม่สร้างครั้งที่ส่งใหม่ */
+function editSubmission(token, data) {
+  return handle_(function () {
+    const user = auth_(token, ['student']);
+    const d = data || {};
+    const links = String(d.links || '').split(/\s+/).map(function (x) { return x.trim(); }).filter(String);
+    if (links.length > 10) throw appError_('แนบลิงก์ได้ไม่เกิน 10 ลิงก์');
+    links.forEach(function (l) { if (!/^https:\/\/[^\s<>"']{4,500}$/.test(l)) throw appError_('ลิงก์ต้องขึ้นต้นด้วย https:// : ' + l.slice(0, 60)); });
+    const uploads = (d.files || []).slice(0, 21).map(validateUpload_);
+    if (uploads.reduce(function (t, f) { return t + f.size; }, 0) > maxUploadBytes_()) throw appError_('ไฟล์รวมกันเกิน ' + publicSettings_().maxUploadMB + ' MB');
+    const stagedIds = (d.uploadedFileIds || []).map(function (x) { return str_(x, 40); }).filter(String);
+    const keepIds = (d.keepFileIds || []).map(function (x) { return str_(x, 40); }).filter(String);
+    const note = str_(d.note, 1000);
+    const wanted = (d.members || []).map(function (x) { return str_(x, 20); }).filter(String);
+    return withLock_(function () {
+      const sub = findById_('Submissions', d.submissionId);
+      if (!sub || membersOf_(sub).indexOf(user.studentCode) < 0) throw appError_('ไม่พบงานที่ส่ง');
+      const a = findById_('Assignments', sub.assignmentId);
+      assertSubmittable_(a, user);
+      const due = dueFor_(a, user.sectionCode);
+      if (due && nowLocal_() > due) throw appError_('เลยกำหนดส่งแล้ว (' + due.replace('T', ' ') + ') แก้ไขงานเดิมไม่ได้' + (a.allowLate === '1' ? ' แต่ส่งงานใหม่แบบล่าช้าได้' : ''));
+      const allSubs = readTable_('Submissions').rows.filter(function (x) { return x.assignmentId === a.id; });
+      const latest = latestFor_(allSubs, user.studentCode);
+      if (!latest || latest.id !== sub.id) throw appError_('แก้ไขได้เฉพาะงานที่ส่งล่าสุด');
+      let members = membersOf_(sub);
+      if (a.groupWork === '1') {
+        members = [user.studentCode];
+        wanted.forEach(function (c) { if (members.indexOf(c) < 0) members.push(c); });
+        const students = indexBy_(readTable_('Students').rows, 'studentCode');
+        if (members.length > (a.maxGroupSize || 5)) throw appError_('งานนี้มีสมาชิกได้ไม่เกิน ' + (a.maxGroupSize || 5) + ' คนต่อกลุ่ม');
+        members.forEach(function (c) {
+          const st = students[c];
+          if (!st || st.status !== 'active') throw appError_('ไม่พบนักศึกษารหัส ' + c);
+          if (st.sectionCode !== user.sectionCode) throw appError_(c + ' อยู่คนละกลุ่มเรียนกับคุณ');
+          const theirs = latestFor_(allSubs, c);
+          if (c !== user.studentCode && theirs && theirs.id !== sub.id && membersOf_(theirs).indexOf(user.studentCode) < 0) throw appError_(st.fullName + ' (' + c + ') ส่งงานนี้กับกลุ่มอื่นไปแล้ว');
+        });
+      }
+      const involved = members.concat(membersOf_(sub));
+      if (readTable_('Grades').rows.some(function (g) { return g.assignmentId === a.id && g.status === 'published' && involved.indexOf(g.studentCode) >= 0; })) throw appError_('งานนี้ได้รับคะแนนแล้ว แก้ไขไม่ได้');
+      const current = sub.fileIds ? sub.fileIds.split(',').filter(String) : [];
+      keepIds.forEach(function (id) { if (current.indexOf(id) < 0) throw appError_('ไฟล์ที่เลือกเก็บไว้ไม่ถูกต้อง'); });
+      const removeIds = current.filter(function (id) { return keepIds.indexOf(id) < 0; });
+      const filesTable = readTable_('Files').rows;
+      const staged = stagedIds.map(function (id) {
+        const f = filesTable.filter(function (x) { return x.id === id; })[0];
+        if (!f || f.studentCode !== user.studentCode || f.assignmentId !== a.id || f.submissionId) throw appError_('ไม่พบไฟล์ที่อัปโหลดไว้ กรุณาอัปโหลดใหม่');
+        return f;
+      });
+      if (!links.length && !keepIds.length && !uploads.length && !staged.length) throw appError_('งานต้องมีไฟล์ วิดีโอ ภาพ หรือลิงก์อย่างน้อย 1 รายการ');
+      const stamp = now_();
+      const folder = uploads.length ? submissionFolder_(a) : null;
+      const newRows = uploads.map(function (u) {
+        const file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(u.data), u.mimeType, user.studentCode + '_v' + sub.version + '_' + u.name));
+        applySharing_(file);
+        return { id: newId_('FIL'), name: u.name, mimeType: u.mimeType, size: u.size, driveId: file.getId(), url: file.getUrl(), submissionId: sub.id, assignmentId: a.id, studentCode: user.studentCode, createdAt: stamp };
+      });
+      const stagedSet = {};
+      staged.forEach(function (f) { stagedSet[f.id] = true; });
+      const removed = [];
+      const kept = readTable_('Files').rows.filter(function (f) {
+        if (removeIds.indexOf(f.id) >= 0) { removed.push(f); return false; }
+        return true;
+      }).map(function (f) { return stagedSet[f.id] ? Object.assign({}, f, { submissionId: sub.id }) : f; });
+      rewriteTable_('Files', kept.concat(newRows));
+      removed.forEach(function (f) { trashDriveFile_(f.driveId); });
+      updateRow_('Submissions', findById_('Submissions', sub.id), {
+        fileIds: keepIds.concat(newRows.map(function (f) { return f.id; })).concat(staged.map(function (f) { return f.id; })).join(','),
+        links: links.join('\n'), note: note, members: a.groupWork === '1' ? members.join(',') : sub.members, editedAt: stamp
+      });
+      audit_(user, 'submit_edit', 'Submission', sub.id, a.code + ' แก้ไขครั้งที่ ' + sub.version + ' (ลบไฟล์ ' + removed.length + ', เพิ่ม ' + (newRows.length + staged.length) + ')');
+      return ok_({ student: studentData_(user) }, 'แก้ไขงาน ' + a.code + ' เรียบร้อย');
+    });
+  });
+}
+
 function assertSubmittable_(a, user) {
   if (!a || a.status === 'draft' || !appliesTo_(a, user.sectionCode)) throw appError_('ไม่พบงานนี้');
   if (a.status === 'closed') throw appError_('งานนี้ปิดรับแล้ว');
@@ -1325,7 +1460,7 @@ function commentsBySubmission_() {
 
 function submissionView_(s, fileMap, comments, studentMap) {
   return {
-    id: s.id, version: s.version, submittedAt: s.submittedAt, isLate: s.isLate === '1', note: s.note,
+    id: s.id, version: s.version, submittedAt: s.submittedAt, editedAt: s.editedAt || '', isLate: s.isLate === '1', note: s.note,
     links: s.links ? s.links.split('\n') : [],
     files: s.fileIds ? s.fileIds.split(',').map(function (id) { const f = fileMap[id]; return f ? fileView_(f) : null; }).filter(Boolean) : [],
     submittedBy: s.studentCode,
@@ -1761,7 +1896,7 @@ function dashboard_() {
   const gradedAt = {};
   grades.forEach(function (g) { if (g.score !== '') gradedAt[g.assignmentId + '|' + g.studentCode] = g.gradedAt; });
   const latestSub = {};
-  subs.forEach(function (s) { membersOf_(s).forEach(function (m) { const k = s.assignmentId + '|' + m; if (!latestSub[k] || latestSub[k] < s.submittedAt) latestSub[k] = s.submittedAt; }); });
+  subs.forEach(function (s) { const at = s.editedAt && s.editedAt > s.submittedAt ? s.editedAt : s.submittedAt; membersOf_(s).forEach(function (m) { const k = s.assignmentId + '|' + m; if (!latestSub[k] || latestSub[k] < at) latestSub[k] = at; }); });
   const toGrade = {};
   Object.keys(latestSub).forEach(function (k) { if (!gradedAt[k] || gradedAt[k] < latestSub[k]) { const id = k.split('|')[0]; toGrade[id] = (toGrade[id] || 0) + 1; } });
   const assigns = readTable_('Assignments').rows;
@@ -2079,7 +2214,7 @@ function ss_() {
 function sheet_(name) {
   const sh = ss_().getSheetByName(name);
   if (!sh) {
-    CacheService.getScriptCache().remove('setup:v3');
+    CacheService.getScriptCache().remove('setup:v4');
     throw appError_('ไม่พบชีต "' + name + '" กรุณาให้อาจารย์เข้าสู่ระบบใหม่เพื่อสร้างชีตอัตโนมัติ');
   }
   return sh;
