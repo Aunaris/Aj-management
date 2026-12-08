@@ -297,6 +297,14 @@ button.mk { cursor: pointer; }
 @media (max-width: 980px) { .live-grid { grid-template-columns: 1fr; } }
 @media (max-width: 1280px) { .chip-user { display: none; } }
 .media-row { display: flex; flex-wrap: wrap; gap: .35rem; margin: .3rem 0; }
+.media-pair { display: inline-flex; gap: 2px; }
+.media-pair .media-btn:first-child { border-radius: 8px 0 0 8px; }
+.media-pair .media-btn:last-child { border-radius: 0 8px 8px 0; padding: .25rem .5rem; }
+.mat-list .mat-item { display: flex; gap: .75rem; align-items: flex-start; }
+.mat-item .grow { flex: 1; min-width: 0; }
+.mat-actions { display: flex; flex-wrap: wrap; gap: .25rem; justify-content: flex-end; max-width: 260px; }
+.mat-current { border-color: var(--primary); }
+@media (max-width: 640px) { .mat-list .mat-item { flex-direction: column; } .mat-actions { max-width: none; justify-content: flex-start; } }
 .media-btn { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: .25rem .55rem; font-size: .8rem; cursor: pointer; max-width: 260px; color: var(--text); text-decoration: none; }
 .media-btn:hover { border-color: var(--primary); color: var(--primary); }
 .media-btn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -606,6 +614,7 @@ var TEACHER_MENU = [
   { group: 'ระหว่างคาบ' },
   { id: 'sessions', label: 'คาบเรียน & เช็คชื่อ', icon: '◷' },
   { id: 'attendance', label: 'ตารางการเข้าเรียน', icon: '▤' },
+  { id: 'materials', label: 'เอกสารประกอบการสอน', icon: '📎' },
   { group: 'งาน & คะแนน' },
   { id: 'assignments', label: 'งานที่มอบหมาย', icon: '✎' },
   { id: 'grading', label: 'ตรวจงาน & ให้คะแนน', icon: '✓' },
@@ -620,6 +629,7 @@ var STUDENT_MENU = [
   { id: 'checkin', label: 'เช็คชื่อเข้าเรียน', icon: '◎' },
   { id: 'myattendance', label: 'การเข้าเรียนของฉัน', icon: '▤' },
   { id: 'myassignments', label: 'งานที่ได้รับมอบหมาย', icon: '✎' },
+  { id: 'mymaterials', label: 'เอกสารประกอบการสอน', icon: '📎' },
   { id: 'mygrades', label: 'คะแนนของฉัน', icon: '▥' },
   { id: 'account', label: 'เปลี่ยนรหัสผ่าน', icon: '⚿' }
 ];
@@ -627,7 +637,7 @@ var HIDDEN_VIEWS = { live: 'sessions' };
 var TH_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 var STATUS_CLASS = {
   scheduled: '', open: 'ok', closed: 'info', cancelled: 'bad', present: 'ok', late: 'warn', absent: 'bad', excused: 'info',
-  draft: '', published: 'ok', active: 'ok', inactive: 'bad'
+  draft: '', published: 'ok', active: 'ok', inactive: 'bad', hidden: 'warn'
 };
 var MARK = { present: 'ม', late: 'ส', absent: 'ข', excused: 'ล' };
 
@@ -1242,6 +1252,104 @@ VIEWS.assignments = {
   }
 };
 
+/* ---------- Teaching materials ---------- */
+function materialMedia(m) {
+  var images = m.files.filter(function (f) { return f.kind === 'image'; }).map(function (f) { return f.id; }).join(',');
+  var parts = m.files.map(function (f) {
+    if (f.kind === 'image') return '<button type="button" class="media-btn" data-act="media-image" data-id="' + esc(f.id) + '" data-list="' + esc(images) + '" title="ดูภาพ">🖼 <span>' + esc(f.name) + '</span></button>';
+    var icon = f.kind === 'video' ? '🎬' : /pdf/i.test(f.mimeType + f.name) ? '📕' : /presentation|powerpoint|\.pptx?$|\.key$/i.test(f.mimeType + ' ' + f.name) ? '📊' : '📄';
+    return '<span class="media-pair"><button type="button" class="media-btn" data-act="media-drive" data-id="' + esc(f.driveId) + '" data-name="' + esc(f.name) + '" title="เปิดดูในเว็บ">' + icon + ' <span>' + esc(f.name) + ' · ' + fileSize(f.size) + '</span></button>' +
+      '<a class="media-btn" href="#" data-act="file-download" data-id="' + esc(f.id) + '" title="ดาวน์โหลด" aria-label="ดาวน์โหลด ' + esc(f.name) + '">⬇</a></span>';
+  });
+  var links = mediaHtml({ files: [], links: m.links });
+  return (parts.length ? '<div class="media-row">' + parts.join('') + '</div>' : '') + links;
+}
+
+function materialItemHtml(m, teacher, first, last) {
+  return '<li class="mat-item"><div class="grow"><div class="cell-title">' + esc(m.title) +
+    (teacher ? ' ' + badge(m.status, m.statusLabel) + ' <span class="cell-sub" style="display:inline">· ' + (m.sectionCode ? 'กลุ่ม ' + esc(m.sectionCode) : 'ทุกกลุ่ม') + '</span>' : '') + '</div>' +
+    (m.description ? '<div class="small" style="white-space:pre-line">' + esc(m.description) + '</div>' : '') + materialMedia(m) + '</div>' +
+    (teacher ? '<div class="mat-actions">' +
+      '<button class="btn sm ghost" type="button" data-act="material-move" data-id="' + esc(m.id) + '" data-dir="-1" title="เลื่อนขึ้น"' + (first ? ' disabled' : '') + '>↑</button>' +
+      '<button class="btn sm ghost" type="button" data-act="material-move" data-id="' + esc(m.id) + '" data-dir="1" title="เลื่อนลง"' + (last ? ' disabled' : '') + '>↓</button>' +
+      '<button class="btn sm ghost" type="button" data-act="material-move" data-id="' + esc(m.id) + '" data-dir="toggle">' + (m.status === 'published' ? 'ซ่อน' : 'แสดง') + '</button>' +
+      '<button class="btn sm ghost" type="button" data-act="material-edit" data-id="' + esc(m.id) + '">แก้ไข</button>' +
+      '<button class="btn sm danger" type="button" data-act="material-delete" data-id="' + esc(m.id) + '">ลบ</button></div>' : '') + '</li>';
+}
+
+VIEWS.materials = {
+  title: 'เอกสารประกอบการสอน',
+  load: function () { return api('listMaterials').then(function (r) { return r.data; }); },
+  render: function (d) {
+    register('material', d.items);
+    S.reg.weekPlan = {};
+    d.weeks.forEach(function (w) { S.reg.weekPlan[w.week] = w; });
+    var f = filter('materials');
+    var items = d.items.filter(function (m) { return !S.section || !m.sectionCode || m.sectionCode === S.section; });
+    var total = items.length;
+    var hidden = items.filter(function (m) { return m.status !== 'published'; }).length;
+    var weeks = d.weeks.filter(function (w) { return !f.onlyFilled || items.some(function (m) { return m.week === w.week; }); });
+    el('view').innerHTML = '<div class="toolbar"><span class="muted small">เอกสาร ' + total + ' รายการ' + (hidden ? ' · ซ่อนไว้ ' + hidden : '') + (S.section ? ' · แสดงของกลุ่ม ' + esc(S.section) + ' และที่ใช้ทุกกลุ่ม' : '') + '</span><span class="grow"></span>' +
+      '<label class="small"><input type="checkbox" id="mat-only"' + (f.onlyFilled ? ' checked' : '') + '> เฉพาะสัปดาห์ที่มีเอกสาร</label>' +
+      '<button class="btn primary" type="button" data-act="material-new" data-week="">+ เพิ่มเอกสาร</button></div>' +
+      (weeks.length ? weeks.map(function (w) {
+        var list = items.filter(function (m) { return m.week === w.week; });
+        var dates = S.sections.map(function (sec) { return w.dates[sec.code] ? 'กลุ่ม ' + esc(sec.code) + ' ' + dateTH(w.dates[sec.code]) : ''; }).filter(String).join(' · ');
+        return '<div class="card"><div class="card-head"><h2>สัปดาห์ ' + w.week + ' · ' + esc(w.title) + (w.isExam ? ' ' + badge('late', 'สอบ') : '') + '</h2>' +
+          '<button class="btn sm" type="button" data-act="material-new" data-week="' + w.week + '">+ เพิ่ม</button></div>' +
+          '<div class="cell-sub" style="margin:-.3rem 0 .5rem">' + esc(w.clo) + (dates ? ' · ' + dates : '') + '</div>' +
+          (list.length ? '<ul class="list mat-list">' + list.map(function (m, i) { return materialItemHtml(m, true, i === 0, i === list.length - 1); }).join('') + '</ul>' : '<p class="muted small" style="margin:0">ยังไม่มีเอกสาร</p>') + '</div>';
+      }).join('') : '<div class="card">' + emptyState('ยังไม่มีเอกสารประกอบการสอน', '📎') + '</div>');
+    el('mat-only').onchange = function () { f.onlyFilled = this.checked; VIEWS.materials.render(d); };
+  }
+};
+
+function materialForm(m, week) {
+  var editing = !!m;
+  var maxVideo = Number(S.settings.maxVideoMB) || 500;
+  var weekOpts = Object.keys(S.reg.weekPlan || {}).map(function (k) { var w = S.reg.weekPlan[k]; return { value: w.week, label: 'สัปดาห์ ' + w.week + ' · ' + w.title }; }).sort(function (a, b) { return a.value - b.value; });
+  var secOpts = [{ value: '', label: 'ทุกกลุ่มเรียน (อัปโหลดครั้งเดียวใช้ทุกกลุ่ม)' }].concat(S.sections.map(function (sec) { return { value: sec.code, label: 'เฉพาะกลุ่ม ' + sec.code + ' (' + sec.name + ')' }; }));
+  var existing = editing && m.files.length ? '<div class="members-box"><strong>ไฟล์เดิม</strong> <span class="muted small">(เอาเครื่องหมายถูกออก = ลบไฟล์นั้นเมื่อกดบันทึก)</span><div class="members-list" style="max-height:none">' +
+    m.files.map(function (f) { return '<label><input type="checkbox" class="keep-file" value="' + esc(f.id) + '" checked> ' + esc(f.name) + ' <span class="muted small">' + fileSize(f.size) + '</span></label>'; }).join('') + '</div></div>' : '';
+  openForm({
+    title: editing ? 'แก้ไขเอกสาร' : 'เพิ่มเอกสารประกอบการสอน',
+    size: 'lg',
+    intro: existing,
+    submitText: editing ? 'บันทึก' : 'อัปโหลด',
+    values: editing ? { week: m.week, sectionCode: m.sectionCode, title: m.title, description: m.description, links: m.links.join('\n'), status: m.status } : { week: week || '', sectionCode: S.section || '', status: 'published' },
+    fields: [
+      { name: 'week', label: 'สัปดาห์/คาบ', type: 'select', required: true, placeholder: '— เลือกสัปดาห์ —', options: weekOpts },
+      { name: 'sectionCode', label: 'ใช้กับกลุ่มเรียน', type: 'select', options: secOpts },
+      { name: 'title', label: 'ชื่อเอกสาร', required: true, maxlength: 200, full: true, placeholder: 'เช่น สไลด์บทที่ 2 หลักการเคลื่อนไหว 12 ประการ' },
+      { name: 'description', label: 'คำอธิบาย', type: 'textarea', rows: 2, full: true, maxlength: 2000 },
+      { name: 'files', label: editing ? 'เพิ่มไฟล์' : 'ไฟล์ (เลือกได้หลายไฟล์)', type: 'file', multiple: true, full: true, noSizeCheck: true,
+        help: 'PDF, สไลด์ PPTX, ภาพ, วิดีโอ, ZIP ฯลฯ · วิดีโอ/ไฟล์ใหญ่ไม่เกิน ' + maxVideo + ' MB ต่อไฟล์ (อัปโหลดทีละส่วนอัตโนมัติ) · ไฟล์เล็กรวมไม่เกิน ' + S.settings.maxUploadMB + ' MB' },
+      { name: 'links', label: 'ลิงก์ YouTube / Google Drive / Canva / อื่น ๆ (บรรทัดละ 1 ลิงก์)', type: 'textarea', rows: 2, full: true, help: 'ลิงก์ Drive ต้องแชร์แบบ "ทุกคนที่มีลิงก์" นักศึกษาจึงจะเปิดได้' },
+      { name: 'status', label: 'การแสดงผล', type: 'select', options: mapOptions(S.meta.materialStatus) }
+    ],
+    onReady: function (form) { form.insertAdjacentHTML('beforeend', '<div id="upload-progress" hidden><div class="small" id="upload-label"></div><div class="progress"><span id="upload-bar"></span></div></div>'); },
+    validate: function (data) {
+      var links = data.links.split(/\s+/).filter(String);
+      var keep = document.querySelectorAll('.keep-file:checked').length;
+      if (!data.files.length && !links.length && !keep) return 'กรุณาแนบไฟล์หรือลิงก์อย่างน้อย 1 รายการ';
+      for (var i = 0; i < links.length; i++) if (!/^https:\/\/\S{4,}$/.test(links[i])) return 'ลิงก์ต้องขึ้นต้นด้วย https:// : ' + links[i];
+      if (data.files.length > 30) return 'แนบไฟล์ได้ไม่เกิน 30 ไฟล์ต่อครั้ง';
+      var small = data.files.filter(function (f) { return !isBigFile(f); }).reduce(function (t, f) { return t + f.size; }, 0);
+      if (small > (Number(S.settings.maxUploadMB) || 20) * 1048576) return 'ไฟล์ขนาดเล็กรวมกันเกิน ' + S.settings.maxUploadMB + ' MB ให้แบ่งอัปโหลดหลายครั้ง';
+      var tooBig = data.files.filter(function (f) { return isBigFile(f) && f.size > maxVideo * 1048576; })[0];
+      if (tooBig) return tooBig.name + ' ใหญ่เกิน ' + maxVideo + ' MB';
+      return '';
+    },
+    onSubmit: function (data) {
+      var keep = Array.prototype.map.call(document.querySelectorAll('.keep-file:checked'), function (x) { return x.value; });
+      return uploadAll(data.files, 'MATERIAL', { week: data.week }).then(function (up) {
+        return api('saveMaterial', { id: editing ? m.id : '', week: data.week, sectionCode: data.sectionCode, title: data.title, description: data.description, links: data.links, status: data.status, keepFileIds: keep, files: up.files, uploadedFileIds: up.uploaded });
+      });
+    },
+    after: function () { S.dataKey = {}; refreshView(); }
+  });
+}
+
 /* ---------- Grading ---------- */
 VIEWS.grading = {
   title: 'ตรวจงาน & ให้คะแนน',
@@ -1513,7 +1621,12 @@ VIEWS.home = {
       (next ? '<div class="session-info">คาบถัดไป: สัปดาห์ ' + next.week + ' · ' + dateTH(next.sessionDate) + ' · ' + esc(next.title) + (next.status === 'open' ? ' <strong>(กำลังเปิดเช็คชื่อ)</strong>' : '') + '</div>' : '') +
       '<button class="btn primary" type="button" data-act="nav" data-view="checkin">เช็คชื่อเข้าเรียน</button></div>' +
       '<div class="card"><div class="card-head"><h2>งานที่ยังไม่ส่ง</h2><button class="btn sm ghost" type="button" data-act="nav" data-view="myassignments">งานทั้งหมด</button></div>' +
-      (todo.length ? '<ul class="list">' + todo.map(function (a) { var late = a.due && d.now > a.due; return '<li><div><a href="#" data-act="my-assignment" data-id="' + esc(a.id) + '"><strong>' + esc(a.code) + '</strong> ' + esc(a.title) + '</a><div class="cell-sub">' + esc(a.categoryName) + '</div></div><span class="badge ' + (late ? 'bad' : 'warn') + '">' + (a.due ? dateTimeTH(a.due) : 'ไม่มีกำหนด') + '</span></li>'; }).join('') + '</ul>' : emptyState('ส่งงานครบแล้ว', '✓')) + '</div></div>';
+      (todo.length ? '<ul class="list">' + todo.map(function (a) { var late = a.due && d.now > a.due; return '<li><div><a href="#" data-act="my-assignment" data-id="' + esc(a.id) + '"><strong>' + esc(a.code) + '</strong> ' + esc(a.title) + '</a><div class="cell-sub">' + esc(a.categoryName) + '</div></div><span class="badge ' + (late ? 'bad' : 'warn') + '">' + (a.due ? dateTimeTH(a.due) : 'ไม่มีกำหนด') + '</span></li>'; }).join('') + '</ul>' : emptyState('ส่งงานครบแล้ว', '✓')) + '</div></div>' +
+      (function () {
+        var w = currentWeek(d);
+        var mats = (d.materials || []).filter(function (m) { return m.week === w; });
+        return mats.length ? '<div class="card"><div class="card-head"><h2>📎 เอกสารประกอบการสอน สัปดาห์ ' + w + '</h2><button class="btn sm ghost" type="button" data-act="nav" data-view="mymaterials">เอกสารทั้งหมด</button></div><ul class="list mat-list">' + mats.map(function (m) { return materialItemHtml(m, false); }).join('') + '</ul></div>' : '';
+      })();
   }
 };
 
@@ -1565,6 +1678,34 @@ VIEWS.myassignments = {
     }).join('') : emptyState('ยังไม่มีงานที่ได้รับมอบหมาย')) + '</div>';
   }
 };
+
+VIEWS.mymaterials = {
+  initial: studentInitial,
+  title: 'เอกสารประกอบการสอน',
+  load: studentLoad,
+  render: function (d) {
+    var mats = d.materials || [];
+    var weeks = {};
+    mats.forEach(function (m) { (weeks[m.week] = weeks[m.week] || []).push(m); });
+    var titleOf = {};
+    d.sessions.forEach(function (s) { titleOf[s.week] = s; });
+    var cur = currentWeek(d);
+    el('view').innerHTML = mats.length ? Object.keys(weeks).map(Number).sort(function (a, b) { return a - b; }).map(function (w) {
+      var s = titleOf[w];
+      return '<div class="card' + (w === cur ? ' mat-current' : '') + '"><div class="card-head"><h2>สัปดาห์ ' + w + (s ? ' · ' + esc(s.title) : '') + (w === cur ? ' ' + badge('open', 'สัปดาห์นี้') : '') + '</h2>' +
+        (s ? '<span class="muted small">' + dateTH(s.sessionDate) + '</span>' : '') + '</div><ul class="list mat-list">' + weeks[w].map(function (m) { return materialItemHtml(m, false); }).join('') + '</ul></div>';
+    }).join('') : '<div class="card">' + emptyState('อาจารย์ยังไม่ได้อัปโหลดเอกสาร', '📎') + '</div>';
+  }
+};
+
+/** สัปดาห์ของคาบที่กำลังเปิด หรือคาบล่าสุดที่ถึงแล้ว */
+function currentWeek(d) {
+  var today = d.now.slice(0, 10);
+  var open = d.sessions.filter(function (s) { return s.status === 'open'; })[0];
+  if (open) return open.week;
+  var past = d.sessions.filter(function (s) { return s.sessionDate <= today && s.status !== 'cancelled'; });
+  return past.length ? past[past.length - 1].week : (d.sessions[0] ? d.sessions[0].week : 0);
+}
 
 VIEWS.mygrades = {
   initial: studentInitial,
@@ -1664,7 +1805,7 @@ function showMyAssignment(id) {
 }
 
 /** อัปโหลดวิดีโอใหญ่ทีละส่วน แล้วอ่านไฟล์เล็กเป็น base64 → { uploaded: [fileId], files: [...] } */
-function uploadAll(fileList, assignmentId) {
+function uploadAll(fileList, assignmentId, extra) {
   var big = fileList.filter(isBigFile);
   var small = fileList.filter(function (f) { return !isBigFile(f); });
   var uploaded = [];
@@ -1676,7 +1817,7 @@ function uploadAll(fileList, assignmentId) {
     return chunkedUpload(f, assignmentId, function (p) {
       el('upload-label').textContent = 'กำลังอัปโหลด ' + f.name + ' (' + (i + 1) + '/' + big.length + ') ' + Math.round(p * 100) + '% — อย่าปิดหน้านี้';
       el('upload-bar').style.width = Math.round(p * 100) + '%';
-    }).then(function (fileId) { uploaded.push(fileId); return step(i + 1); });
+    }, extra).then(function (fileId) { uploaded.push(fileId); return step(i + 1); });
   };
   return step(0).then(function () {
     if (box && !box.hidden) el('upload-label').textContent = 'กำลังบันทึกงาน';
@@ -2199,8 +2340,8 @@ function readChunk(blob) {
     r.readAsDataURL(blob);
   });
 }
-function chunkedUpload(file, assignmentId, onProgress) {
-  return api('startUpload', { assignmentId: assignmentId, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size }).then(function (res) {
+function chunkedUpload(file, assignmentId, onProgress, extra) {
+  return api('startUpload', Object.assign({ assignmentId: assignmentId, name: file.name, mimeType: file.type || 'application/octet-stream', size: file.size }, extra || {})).then(function (res) {
     var id = res.data.uploadId;
     var size = res.data.chunkBytes;
     var send = function (offset, tries) {
@@ -2352,6 +2493,13 @@ var ACTIONS = {
   'assignment-edit': function (t) { var a = item('assignment', t.getAttribute('data-id')); if (a) assignmentForm(a); },
   'assignment-delete': function (t) { var a = item('assignment', t.getAttribute('data-id')); if (a) confirmAndRun('ลบงาน ' + a.code + ' ' + a.title + '?', t, 'deleteAssignment', [a.id], function () { S.data.assignments = null; refreshView(); }); },
   'grade-open': function (t) { navigate('grading', { id: t.getAttribute('data-id') }); },
+  'material-new': function (t) { materialForm(null, t.getAttribute('data-week')); },
+  'material-edit': function (t) { var m = item('material', t.getAttribute('data-id')); if (m) materialForm(m); },
+  'material-delete': function (t) { var m = item('material', t.getAttribute('data-id')); if (m) confirmAndRun('ลบเอกสาร "' + m.title + '" และไฟล์ทั้งหมด ' + m.files.length + ' ไฟล์?', t, 'deleteMaterial', [m.id], function () { S.dataKey = {}; refreshView(); }); },
+  'material-move': function (t) {
+    var dir = t.getAttribute('data-dir');
+    withButton(t, api('moveMaterial', t.getAttribute('data-id'), dir === 'toggle' ? 'toggle' : Number(dir))).then(function (res) { if (dir === 'toggle') toast(res.message, 'success'); refreshView(); }).catch(function (err) { toast(err.message, 'error'); });
+  },
   'grades-save': function (t) {
     var grades = collectGrades();
     var a = S.data.grading.grading.assignment;

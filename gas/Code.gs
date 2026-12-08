@@ -105,9 +105,10 @@ const CONFIG = {
   SUBMISSION_MODE: { online: 'ส่งออนไลน์ (ไฟล์/ลิงก์)', offline: 'ส่งในห้องเรียน/ให้คะแนนโดยตรง' },
   GRADE_STATUS: { draft: 'ยังไม่เผยแพร่', published: 'เผยแพร่แล้ว' },
   USER_STATUS: { active: 'ใช้งาน', inactive: 'ปิดใช้งาน' },
-  FOLDERS: { submissions: 'Submissions', exports: 'Exports', backups: 'Backups' },
+  FOLDERS: { submissions: 'Submissions', exports: 'Exports', backups: 'Backups', materials: 'Materials' },
+  MATERIAL_STATUS: { published: 'นักศึกษาเห็น', hidden: 'ซ่อนไว้' },
 
-  NUMERIC_FIELDS: ['meetingDay', 'week', 'maxScore', 'score', 'version', 'size', 'maxGroupSize'],
+  NUMERIC_FIELDS: ['meetingDay', 'week', 'maxScore', 'score', 'version', 'size', 'maxGroupSize', 'sortOrder'],
   UPLOAD_CHUNK_BYTES: 8 * 1024 * 1024,
 
   SHEETS: {
@@ -120,6 +121,7 @@ const CONFIG = {
     Assignments: ['id', 'code', 'title', 'description', 'categoryCode', 'maxScore', 'sectionScope', 'dueAt', 'sectionDue', 'submissionMode', 'allowLate', 'status', 'createdBy', 'createdAt', 'updatedAt', 'groupWork', 'maxGroupSize'],
     Submissions: ['id', 'assignmentId', 'studentCode', 'version', 'submittedAt', 'isLate', 'fileIds', 'links', 'note', 'createdAt', 'members', 'editedAt'],
     Comments: ['id', 'submissionId', 'assignmentId', 'authorRole', 'author', 'authorName', 'message', 'createdAt'],
+    Materials: ['id', 'week', 'sectionCode', 'title', 'description', 'fileIds', 'links', 'status', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt'],
     Grades: ['id', 'assignmentId', 'studentCode', 'score', 'feedback', 'status', 'gradedBy', 'gradedAt', 'publishedAt'],
     Files: ['id', 'name', 'mimeType', 'size', 'driveId', 'url', 'submissionId', 'assignmentId', 'studentCode', 'createdAt'],
     AuditLog: ['timestamp', 'username', 'action', 'entity', 'entityId', 'detail']
@@ -172,7 +174,7 @@ function setupSystem() {
 }
 
 function ensureSetup_() {
-  if (CacheService.getScriptCache().get('setup:v4')) return;
+  if (CacheService.getScriptCache().get('setup:v5')) return;
   runSetup_();
 }
 
@@ -184,7 +186,7 @@ function runSetup_() {
     ensureDefaultSections_();
     Object.keys(CONFIG.FOLDERS).forEach(function (key) { subFolder_(key); });
   });
-  CacheService.getScriptCache().put('setup:v4', '1', 21600);
+  CacheService.getScriptCache().put('setup:v5', '1', 21600);
 }
 
 function assertConfigured_() {
@@ -434,7 +436,7 @@ function buildBootstrap_(user) {
       days: CONFIG.DAYS, categories: CONFIG.CATEGORIES, clos: CONFIG.CLOS, sessionStatus: CONFIG.SESSION_STATUS,
       attendanceStatus: CONFIG.ATTENDANCE_STATUS, assignmentStatus: CONFIG.ASSIGNMENT_STATUS, submissionMode: CONFIG.SUBMISSION_MODE,
       gradeStatus: CONFIG.GRADE_STATUS, roles: CONFIG.ROLES, userStatus: CONFIG.USER_STATUS, minPasswordLength: minPassword_(user.role), teacherMinPassword: CONFIG.MIN_PASSWORD_LENGTH,
-      qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS, fileSharing: CONFIG.FILE_SHARING, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES
+      qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS, fileSharing: CONFIG.FILE_SHARING, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES, materialStatus: CONFIG.MATERIAL_STATUS
     }
   };
   if (user.role === 'student') {
@@ -1472,10 +1474,18 @@ function submissionView_(s, fileMap, comments, studentMap) {
 /* ---------- อัปโหลดวิดีโอ/ไฟล์ใหญ่แบบแบ่งส่วน (Drive resumable upload) ---------- */
 function startUpload(token, data) {
   return handle_(function () {
-    const user = auth_(token, ['student']);
+    const user = auth_(token, null, false);
     const d = data || {};
-    const a = findById_('Assignments', d.assignmentId);
-    assertSubmittable_(a, user);
+    const forMaterial = d.assignmentId === MATERIAL_TAG_;
+    let a = null;
+    if (forMaterial) {
+      if (TEACHERS_.indexOf(user.role) < 0) throw appError_('คุณไม่มีสิทธิ์ใช้งานส่วนนี้');
+    } else {
+      if (user.role !== 'student') throw appError_('คุณไม่มีสิทธิ์ใช้งานส่วนนี้');
+      a = findById_('Assignments', d.assignmentId);
+      assertSubmittable_(a, user);
+    }
+    const owner = user.studentCode || user.username;
     const name = str_(d.name, 150).replace(/[\\/:*?"<>|]/g, '_');
     const mime = str_(d.mimeType, 120) || 'application/octet-stream';
     const size = Number(d.size);
@@ -1484,10 +1494,10 @@ function startUpload(token, data) {
     const maxMb = Number(publicSettings_().maxVideoMB) || 500;
     if (!isFinite(size) || size <= 0) throw appError_('ไฟล์ว่างเปล่า: ' + name);
     if (size > maxMb * 1024 * 1024) throw appError_('ไฟล์ ' + name + ' ใหญ่เกิน ' + maxMb + ' MB');
-    const folder = submissionFolder_(a);
+    const folder = forMaterial ? materialFolder_(d.week) : submissionFolder_(a);
     const res = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true', {
       method: 'post', contentType: 'application/json; charset=UTF-8', muteHttpExceptions: true,
-      payload: JSON.stringify({ name: user.studentCode + '_' + name, parents: [folder.getId()], mimeType: mime }),
+      payload: JSON.stringify({ name: forMaterial ? name : user.studentCode + '_' + name, parents: [folder.getId()], mimeType: mime }),
       headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(size) }
     });
     const headers = res.getHeaders();
@@ -1497,21 +1507,21 @@ function startUpload(token, data) {
       throw appError_('เริ่มอัปโหลดไม่สำเร็จ กรุณาลองใหม่');
     }
     const uploadId = Utilities.getUuid().replace(/-/g, '');
-    CacheService.getScriptCache().put('up:' + uploadId, JSON.stringify({ url: url, size: size, offset: 0, name: name, mime: mime, studentCode: user.studentCode, assignmentId: a.id }), 21600);
+    CacheService.getScriptCache().put('up:' + uploadId, JSON.stringify({ url: url, size: size, offset: 0, name: name, mime: mime, studentCode: owner, assignmentId: forMaterial ? MATERIAL_TAG_ : a.id }), 21600);
     return ok_({ uploadId: uploadId, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES });
   });
 }
 
 function uploadChunk(token, data) {
   return handle_(function () {
-    const user = auth_(token, ['student']);
+    const user = auth_(token, null, false);
     const d = data || {};
     const cache = CacheService.getScriptCache();
     const key = 'up:' + str_(d.uploadId, 40);
     const raw = cache.get(key);
     if (!raw) throw appError_('การอัปโหลดหมดเวลา กรุณาเลือกไฟล์แล้วส่งใหม่');
     const st = JSON.parse(raw);
-    if (st.studentCode !== user.studentCode) throw appError_('ไม่พบการอัปโหลดนี้');
+    if (st.studentCode !== (user.studentCode || user.username)) throw appError_('ไม่พบการอัปโหลดนี้');
     if (Number(d.offset) !== st.offset) throw appError_('ลำดับข้อมูลไม่ตรงกัน กรุณาส่งใหม่');
     const b64 = String(d.data || '');
     if (!/^[A-Za-z0-9+/=]+$/.test(b64)) throw appError_('ข้อมูลไฟล์ไม่ถูกต้อง');
@@ -1535,9 +1545,9 @@ function uploadChunk(token, data) {
     }
     const driveId = JSON.parse(res.getContentText()).id;
     const file = DriveApp.getFileById(driveId);
-    applySharing_(file);
+    if (st.assignmentId === MATERIAL_TAG_) shareMaterial_(file); else applySharing_(file);
     cache.remove(key);
-    const rec = { id: newId_('FIL'), name: st.name, mimeType: st.mime, size: st.size, driveId: driveId, url: file.getUrl(), submissionId: '', assignmentId: st.assignmentId, studentCode: user.studentCode, createdAt: now_() };
+    const rec = { id: newId_('FIL'), name: st.name, mimeType: st.mime, size: st.size, driveId: driveId, url: file.getUrl(), submissionId: '', assignmentId: st.assignmentId, studentCode: st.studentCode, createdAt: now_() };
     withLock_(function () { insertRows_('Files', [rec]); });
     audit_(user, 'upload', 'File', rec.id, rec.name + ' (' + Math.round(st.size / 1048576) + ' MB)');
     return ok_({ done: true, received: st.size, size: st.size, fileId: rec.id, file: fileView_(rec) }, 'อัปโหลด ' + st.name + ' แล้ว');
@@ -1578,6 +1588,172 @@ function deleteComment(token, id) {
   });
 }
 
+/* ============================================================================
+ * เอกสารประกอบการสอน (แยกตามสัปดาห์/คาบ)
+ * ========================================================================== */
+const MATERIAL_TAG_ = 'MATERIAL';
+
+function materialFolder_(week) {
+  const w = Math.floor(Number(week));
+  if (!(w >= 1 && w <= 30)) throw appError_('สัปดาห์ไม่ถูกต้อง');
+  const root = subFolder_('materials');
+  const name = 'สัปดาห์ ' + (w < 10 ? '0' : '') + w;
+  const it = root.getFoldersByName(name);
+  return it.hasNext() ? it.next() : root.createFolder(name);
+}
+
+/** เอกสารการสอนแชร์แบบ "ทุกคนที่มีลิงก์ดูได้" เสมอ เพื่อให้นักศึกษาเปิดดู PDF/วิดีโอในเว็บได้ */
+function shareMaterial_(file) {
+  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (err) { console.warn('แชร์เอกสารไม่สำเร็จ (โดเมนอาจไม่อนุญาต): ' + err); }
+}
+
+function materialVisibleTo_(m, sectionCode) {
+  return m.status === 'published' && (!m.sectionCode || m.sectionCode === sectionCode);
+}
+
+function materialView_(m, fileMap) {
+  return {
+    id: m.id, week: m.week, sectionCode: m.sectionCode || '', title: m.title, description: m.description, status: m.status,
+    statusLabel: CONFIG.MATERIAL_STATUS[m.status] || m.status, sortOrder: m.sortOrder || 0, updatedAt: m.updatedAt || m.createdAt,
+    links: m.links ? m.links.split('\n').filter(String) : [],
+    files: m.fileIds ? m.fileIds.split(',').map(function (id) { const f = fileMap[id]; return f ? fileView_(f) : null; }).filter(Boolean) : []
+  };
+}
+
+function sortMaterials_(list) {
+  return list.sort(function (a, b) { return a.week - b.week || (a.sortOrder || 0) - (b.sortOrder || 0) || String(a.createdAt).localeCompare(String(b.createdAt)); });
+}
+
+/** รายการสัปดาห์ตามแผนการสอน + วันที่ของแต่ละกลุ่มเรียน */
+function weekPlan_() {
+  const sessions = readTable_('Sessions').rows;
+  return CONFIG.PLAN.map(function (p) {
+    const dates = {};
+    sessions.forEach(function (s) { if (s.week === p[0]) dates[s.sectionCode] = s.sessionDate; });
+    const titled = sessions.filter(function (s) { return s.week === p[0] && s.title; })[0];
+    return { week: p[0], title: titled ? titled.title : p[1], clo: p[2], dates: dates, isExam: CONFIG.EXAM_WEEKS.indexOf(p[0]) >= 0 };
+  });
+}
+
+function listMaterials(token) {
+  return handle_(function () {
+    auth_(token, TEACHERS_);
+    const fileMap = indexBy_(readTable_('Files').rows.filter(function (f) { return f.assignmentId === MATERIAL_TAG_; }), 'id');
+    return ok_({ weeks: weekPlan_(), items: sortMaterials_(readTable_('Materials').rows).map(function (m) { return materialView_(m, fileMap); }) });
+  });
+}
+
+/** เพิ่ม/แก้ไขเอกสาร: ไฟล์เล็กส่งมาเป็น base64 (files) ไฟล์ใหญ่/วิดีโออัปโหลดแบบแบ่งส่วนก่อน (uploadedFileIds) */
+function saveMaterial(token, data) {
+  return handle_(function () {
+    const user = auth_(token, TEACHERS_);
+    const d = data || {};
+    const week = Math.floor(Number(d.week));
+    if (!CONFIG.PLAN.some(function (p) { return p[0] === week; })) throw appError_('กรุณาเลือกสัปดาห์');
+    const sectionCode = str_(d.sectionCode, 10);
+    if (sectionCode && !readTable_('Sections').rows.some(function (x) { return x.code === sectionCode; })) throw appError_('ไม่พบกลุ่มเรียน ' + sectionCode);
+    const title = req_(str_(d.title, 200), 'ชื่อเอกสาร');
+    const description = str_(d.description, 2000);
+    const status = CONFIG.MATERIAL_STATUS[d.status] ? d.status : 'published';
+    const links = String(d.links || '').split(/\s+/).map(function (x) { return x.trim(); }).filter(String);
+    if (links.length > 20) throw appError_('แนบลิงก์ได้ไม่เกิน 20 ลิงก์');
+    links.forEach(function (l) { if (!/^https:\/\/[^\s<>"']{4,500}$/.test(l)) throw appError_('ลิงก์ต้องขึ้นต้นด้วย https:// : ' + l.slice(0, 60)); });
+    const uploads = (d.files || []).slice(0, 31).map(validateUpload_);
+    if (uploads.length > 30) throw appError_('แนบไฟล์ได้ไม่เกิน 30 ไฟล์ต่อครั้ง');
+    if (uploads.reduce(function (t, f) { return t + f.size; }, 0) > maxUploadBytes_()) throw appError_('ไฟล์รวมกันเกิน ' + publicSettings_().maxUploadMB + ' MB (ไฟล์ใหญ่ระบบจะอัปโหลดทีละส่วนให้อัตโนมัติ)');
+    const stagedIds = (d.uploadedFileIds || []).map(function (x) { return str_(x, 40); }).filter(String);
+    const keepIds = (d.keepFileIds || []).map(function (x) { return str_(x, 40); }).filter(String);
+    return withLock_(function () {
+      const existing = d.id ? findById_('Materials', d.id) : null;
+      if (d.id && !existing) throw appError_('ไม่พบเอกสาร');
+      const id = existing ? existing.id : newId_('MAT');
+      const current = existing && existing.fileIds ? existing.fileIds.split(',').filter(String) : [];
+      keepIds.forEach(function (k) { if (current.indexOf(k) < 0) throw appError_('ไฟล์ที่เลือกเก็บไว้ไม่ถูกต้อง'); });
+      const removeIds = current.filter(function (k) { return keepIds.indexOf(k) < 0; });
+      const filesTable = readTable_('Files').rows;
+      const staged = stagedIds.map(function (sid) {
+        const f = filesTable.filter(function (x) { return x.id === sid; })[0];
+        if (!f || f.assignmentId !== MATERIAL_TAG_ || f.submissionId) throw appError_('ไม่พบไฟล์ที่อัปโหลดไว้ กรุณาอัปโหลดใหม่');
+        return f;
+      });
+      if (!links.length && !keepIds.length && !uploads.length && !staged.length) throw appError_('กรุณาแนบไฟล์หรือลิงก์อย่างน้อย 1 รายการ');
+      const stamp = now_();
+      const folder = uploads.length ? materialFolder_(week) : null;
+      const newRows = uploads.map(function (u) {
+        const file = folder.createFile(Utilities.newBlob(Utilities.base64Decode(u.data), u.mimeType, u.name));
+        shareMaterial_(file);
+        return { id: newId_('FIL'), name: u.name, mimeType: u.mimeType, size: u.size, driveId: file.getId(), url: file.getUrl(), submissionId: id, assignmentId: MATERIAL_TAG_, studentCode: user.username, createdAt: stamp };
+      });
+      const stagedSet = {};
+      staged.forEach(function (f) { stagedSet[f.id] = true; });
+      const removed = [];
+      const kept = filesTable.filter(function (f) {
+        if (removeIds.indexOf(f.id) >= 0) { removed.push(f); return false; }
+        return true;
+      }).map(function (f) { return stagedSet[f.id] ? Object.assign({}, f, { submissionId: id }) : f; });
+      if (newRows.length || staged.length || removed.length) rewriteTable_('Files', kept.concat(newRows));
+      removed.forEach(function (f) { trashDriveFile_(f.driveId); });
+      const fileIds = keepIds.concat(staged.map(function (f) { return f.id; })).concat(newRows.map(function (f) { return f.id; })).join(',');
+      const fields = { week: week, sectionCode: sectionCode, title: title, description: description, fileIds: fileIds, links: links.join('\n'), status: status, updatedAt: stamp };
+      if (existing) {
+        updateRow_('Materials', existing, fields);
+      } else {
+        const order = readTable_('Materials').rows.filter(function (m) { return m.week === week; }).reduce(function (mx, m) { return Math.max(mx, m.sortOrder || 0); }, 0) + 1;
+        insertRows_('Materials', [Object.assign({ id: id, sortOrder: order, createdBy: user.username, createdAt: stamp }, fields)]);
+      }
+      audit_(user, existing ? 'material_update' : 'material_create', 'Material', id, 'สัปดาห์ ' + week + ' ' + title);
+      return ok_({ id: id }, (existing ? 'แก้ไข' : 'เพิ่ม') + 'เอกสาร "' + title + '" แล้ว');
+    });
+  });
+}
+
+function deleteMaterial(token, id) {
+  return handle_(function () {
+    const user = auth_(token, TEACHERS_);
+    return withLock_(function () {
+      const m = findById_('Materials', id);
+      if (!m) throw appError_('ไม่พบเอกสาร');
+      const ids = m.fileIds ? m.fileIds.split(',') : [];
+      const files = readTable_('Files').rows;
+      files.filter(function (f) { return ids.indexOf(f.id) >= 0; }).forEach(function (f) { trashDriveFile_(f.driveId); });
+      if (ids.length) rewriteTable_('Files', files.filter(function (f) { return ids.indexOf(f.id) < 0; }));
+      deleteWhere_('Materials', function (x) { return x.id === m.id; });
+      audit_(user, 'material_delete', 'Material', m.id, m.title);
+      return ok_({}, 'ลบเอกสาร "' + m.title + '" แล้ว');
+    });
+  });
+}
+
+/** สลับลำดับเอกสารภายในสัปดาห์เดียวกัน (direction = -1 ขึ้น, 1 ลง) หรือเปลี่ยนสถานะซ่อน/แสดง */
+function moveMaterial(token, id, direction) {
+  return handle_(function () {
+    const user = auth_(token, TEACHERS_);
+    return withLock_(function () {
+      const m = findById_('Materials', id);
+      if (!m) throw appError_('ไม่พบเอกสาร');
+      if (direction === 'toggle') {
+        const next = m.status === 'published' ? 'hidden' : 'published';
+        updateRow_('Materials', m, { status: next, updatedAt: now_() });
+        audit_(user, 'material_status', 'Material', m.id, next);
+        return ok_({}, next === 'published' ? 'นักศึกษาเห็นเอกสารนี้แล้ว' : 'ซ่อนเอกสารจากนักศึกษาแล้ว');
+      }
+      const list = sortMaterials_(readTable_('Materials').rows.filter(function (x) { return x.week === m.week; }));
+      const i = list.map(function (x) { return x.id; }).indexOf(m.id);
+      const j = i + (Number(direction) < 0 ? -1 : 1);
+      if (j < 0 || j >= list.length) return ok_({}, 'อยู่ลำดับสุดแล้ว');
+      const tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+      list.forEach(function (x, k) { if ((x.sortOrder || 0) !== k + 1) updateRow_('Materials', findById_('Materials', x.id), { sortOrder: k + 1 }); });
+      return ok_({}, 'จัดลำดับแล้ว');
+    });
+  });
+}
+
+function studentMaterials_(sectionCode, fileRows) {
+  const fileMap = indexBy_(fileRows.filter(function (f) { return f.assignmentId === MATERIAL_TAG_; }), 'id');
+  return sortMaterials_(readTable_('Materials').rows.filter(function (m) { return materialVisibleTo_(m, sectionCode); }))
+    .map(function (m) { const v = materialView_(m, fileMap); delete v.status; delete v.statusLabel; return v; });
+}
+
 function submissionFolder_(a) {
   const root = subFolder_('submissions');
   const name = a.code + ' ' + a.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
@@ -1590,7 +1766,10 @@ function downloadFile(token, fileId) {
     const user = auth_(token, null, false);
     const f = findById_('Files', fileId);
     if (!f) throw appError_('ไม่พบไฟล์');
-    if (user.role === 'student' && f.studentCode !== user.studentCode) {
+    if (user.role === 'student' && f.assignmentId === MATERIAL_TAG_) {
+      const m = f.submissionId ? findById_('Materials', f.submissionId) : null;
+      if (!m || !materialVisibleTo_(m, user.sectionCode)) throw appError_('ไม่พบไฟล์');
+    } else if (user.role === 'student' && f.studentCode !== user.studentCode) {
       const sub = f.submissionId ? findById_('Submissions', f.submissionId) : null;
       if (!sub || membersOf_(sub).indexOf(user.studentCode) < 0) throw appError_('ไม่พบไฟล์');
     }
@@ -1857,6 +2036,7 @@ function studentData_(user) {
     }),
     attendance: attendanceSummary_(marks, closedWeeks, openWeeks),
     assignments: assignments,
+    materials: studentMaterials_(st.sectionCode, fileMapAll),
     grades: gb ? { byCat: gb.byCat, total: gb.total, pending: gb.pending } : null,
     classmates: assignments.some(function (a) { return a.groupWork; }) ? studentRows.filter(function (x) { return x.sectionCode === st.sectionCode && x.status === 'active' && x.studentCode !== st.studentCode; })
       .map(function (x) { return { studentCode: x.studentCode, fullName: x.fullName }; }).sort(function (x, y) { return x.studentCode.localeCompare(y.studentCode); }) : [],
@@ -2214,7 +2394,7 @@ function ss_() {
 function sheet_(name) {
   const sh = ss_().getSheetByName(name);
   if (!sh) {
-    CacheService.getScriptCache().remove('setup:v4');
+    CacheService.getScriptCache().remove('setup:v5');
     throw appError_('ไม่พบชีต "' + name + '" กรุณาให้อาจารย์เข้าสู่ระบบใหม่เพื่อสร้างชีตอัตโนมัติ');
   }
   return sh;
