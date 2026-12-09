@@ -31,12 +31,15 @@ const CONFIG = {
   MIN_PASSWORD_LENGTH: 8,
   STUDENT_MIN_PASSWORD_LENGTH: 6,
   SESSION_DAYS: 14,
+  REMEMBER_DAYS: 90,
   TIMEZONE: 'Asia/Bangkok',
   UTC_OFFSET_HOURS: 7,
   SESSION_TTL_SECONDS: 21600,
   MAX_LOGIN_ATTEMPTS: 10,
   LOGIN_LOCK_SECONDS: 900,
-  QR_ROTATE_SECONDS: 30,
+  QR_ROTATE_SECONDS: 300,
+  CHECKIN_CODE_LENGTH: 4,
+  QR_GRACE_SECONDS: 60,
   CHECKIN_RATE_PER_MINUTE: 10,
   LOG_VIEW_LIMIT: 500,
   LOCK_WAIT_MS: 25000,
@@ -102,7 +105,7 @@ const CONFIG = {
   RISK_FLAGS: { new_device: 'ใช้อุปกรณ์ต่างจากที่เคยเช็คชื่อ', shared_device: 'อุปกรณ์นี้เคยใช้เช็คชื่อให้นักศึกษาคนอื่น' },
   ATTENDANCE_STATUS: { present: 'มาเรียน', late: 'สาย', absent: 'ขาด', excused: 'ลา' },
   ASSIGNMENT_STATUS: { draft: 'ฉบับร่าง', published: 'เผยแพร่', closed: 'ปิดรับงาน' },
-  SUBMISSION_MODE: { online: 'ส่งออนไลน์ (ไฟล์/ลิงก์)', offline: 'ส่งในห้องเรียน/ให้คะแนนโดยตรง' },
+  SUBMISSION_MODE: { online: 'นักศึกษาส่งไฟล์/ลิงก์ผ่านระบบ (งานในคาบและการบ้าน)', offline: 'ไม่ต้องส่งไฟล์ — อาจารย์ตรวจในห้องและให้คะแนนเอง' },
   GRADE_STATUS: { draft: 'ยังไม่เผยแพร่', published: 'เผยแพร่แล้ว' },
   USER_STATUS: { active: 'ใช้งาน', inactive: 'ปิดใช้งาน' },
   FOLDERS: { submissions: 'Submissions', exports: 'Exports', backups: 'Backups', materials: 'Materials' },
@@ -262,9 +265,9 @@ const SESSION_EXPIRED_MSG = 'เซสชันหมดอายุ กรุ�
  * เซสชันเก็บ 2 ชั้น: CacheService (เร็ว) + ScriptProperties (ถาวร ไม่ถูกล้างกลางคัน)
  * อายุแบบต่ออายุอัตโนมัติ SESSION_DAYS วันนับจากการใช้งานล่าสุด
  */
-function createSession_(kind, id, deviceHash) {
+function createSession_(kind, id, deviceHash, remember) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  const s = { kind: kind, id: id, t: Date.now(), d: String(deviceHash || '').slice(0, 64) };
+  const s = { kind: kind, id: id, t: Date.now(), d: String(deviceHash || '').slice(0, 64), r: remember ? 1 : 0 };
   saveSession_(token, s);
   purgeSessions_();
   return token;
@@ -286,8 +289,13 @@ function loadSession_(token) {
     cache.put('sess:' + token, raw, CONFIG.SESSION_TTL_SECONDS);
   }
   const s = JSON.parse(raw);
-  if (Date.now() - (s.t || 0) > CONFIG.SESSION_DAYS * 86400000) { dropSession_(token); return null; }
+  if (Date.now() - (s.t || 0) > sessionDays_(s) * 86400000) { dropSession_(token); return null; }
   return s;
+}
+
+/** จดจำการเข้าสู่ระบบ = อยู่ได้ REMEMBER_DAYS วันนับจากใช้งานล่าสุด */
+function sessionDays_(s) {
+  return s && s.r ? CONFIG.REMEMBER_DAYS : CONFIG.SESSION_DAYS;
 }
 
 function dropSession_(token) {
@@ -302,10 +310,9 @@ function purgeSessions_() {
   cache.put('sess:purged', '1', 3600);
   const props = PropertiesService.getScriptProperties();
   const all = props.getProperties();
-  const limit = Date.now() - CONFIG.SESSION_DAYS * 86400000;
   Object.keys(all).forEach(function (k) {
     if (k.indexOf('sess:') !== 0) return;
-    try { if ((JSON.parse(all[k]).t || 0) < limit) props.deleteProperty(k); } catch (err) { props.deleteProperty(k); }
+    try { const x = JSON.parse(all[k]); if (Date.now() - (x.t || 0) > sessionDays_(x) * 86400000) props.deleteProperty(k); } catch (err) { props.deleteProperty(k); }
   });
 }
 
@@ -359,7 +366,7 @@ const TEACHERS_ = ['admin', 'teacher'];
 /* ============================================================================
  * Login / Logout
  * ========================================================================== */
-function login(username, password, deviceHash) {
+function login(username, password, deviceHash, remember) {
   return handle_(function () {
     ensureSetup_();
     const name = String(username || '').trim();
@@ -400,7 +407,7 @@ function login(username, password, deviceHash) {
       throw appError_('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
     }
     cache.remove(failKey);
-    const token = createSession_(kind, id, deviceHash);
+    const token = createSession_(kind, id, deviceHash, remember === true || remember === 'yes');
     audit_(user, 'login', 'Auth', id, 'เข้าสู่ระบบ');
     return ok_({ token: token, bootstrap: buildBootstrap_(user) }, 'เข้าสู่ระบบสำเร็จ');
   });
@@ -436,7 +443,7 @@ function buildBootstrap_(user) {
       days: CONFIG.DAYS, categories: CONFIG.CATEGORIES, clos: CONFIG.CLOS, sessionStatus: CONFIG.SESSION_STATUS,
       attendanceStatus: CONFIG.ATTENDANCE_STATUS, assignmentStatus: CONFIG.ASSIGNMENT_STATUS, submissionMode: CONFIG.SUBMISSION_MODE,
       gradeStatus: CONFIG.GRADE_STATUS, roles: CONFIG.ROLES, userStatus: CONFIG.USER_STATUS, minPasswordLength: minPassword_(user.role), teacherMinPassword: CONFIG.MIN_PASSWORD_LENGTH,
-      qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS, fileSharing: CONFIG.FILE_SHARING, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES, materialStatus: CONFIG.MATERIAL_STATUS
+      qrRotateSeconds: CONFIG.QR_ROTATE_SECONDS, checkinCodeLength: CONFIG.CHECKIN_CODE_LENGTH, examWeeks: CONFIG.EXAM_WEEKS, checkinAuth: CONFIG.CHECKIN_AUTH, riskFlags: CONFIG.RISK_FLAGS, fileSharing: CONFIG.FILE_SHARING, chunkBytes: CONFIG.UPLOAD_CHUNK_BYTES, materialStatus: CONFIG.MATERIAL_STATUS
     }
   };
   if (user.role === 'student') {
@@ -881,22 +888,25 @@ function closeSession(token, id, markAbsent) {
   });
 }
 
-/** รหัสเช็คชื่อ 6 ตัว หมุนทุก QR_ROTATE_SECONDS วินาที (รหัสก่อนหน้ายังใช้ได้อีก 1 รอบ) */
+/** รหัสเช็คชื่อตัวเลข CHECKIN_CODE_LENGTH หลัก หมุนทุก QR_ROTATE_SECONDS วินาที (รหัสก่อนหน้ายังใช้ได้อีก QR_GRACE_SECONDS วินาที) */
 function rotateCode_(sessionId, force) {
   const cache = CacheService.getScriptCache();
   const raw = cache.get('qrs:' + sessionId);
   const nowMs = Date.now();
   let st = raw ? JSON.parse(raw) : null;
   if (!st || force || nowMs - st.issuedAt >= CONFIG.QR_ROTATE_SECONDS * 1000) {
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + nowMs);
-    for (let i = 0; i < 6; i++) code += alphabet.charAt((bytes[i] + 256) % alphabet.length);
     const prev = st ? st.code : '';
+    let code = '';
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + nowMs + attempt);
+      code = '';
+      for (let i = 0; i < CONFIG.CHECKIN_CODE_LENGTH; i++) code += String((bytes[i] + 256) % 10);
+      if (code !== prev && !cache.get('qrc:' + code)) break; // ไม่ซ้ำกับคาบอื่นที่เปิดอยู่
+    }
     st = { code: code, prev: prev, issuedAt: nowMs };
     const ttl = CONFIG.QR_ROTATE_SECONDS * 2 + 15;
     cache.put('qrc:' + code, sessionId, ttl);
-    if (prev) cache.put('qrc:' + prev, sessionId, CONFIG.QR_ROTATE_SECONDS + 15);
+    if (prev) cache.put('qrc:' + prev, sessionId, CONFIG.QR_GRACE_SECONDS + 15);
     cache.put('qrs:' + sessionId, JSON.stringify(st), 21600);
   }
   return { code: st.code, expiresIn: Math.max(1, Math.round((st.issuedAt + CONFIG.QR_ROTATE_SECONDS * 1000 - nowMs) / 1000)) };
@@ -927,7 +937,7 @@ function getLiveSession(token, id) {
 }
 
 /**
- * เช็คชื่อโดยนักศึกษา — รหัส 6 ตัวจาก QR + ยืนยันตัวตน
+ * เช็คชื่อโดยนักศึกษา — รหัสตัวเลขจาก QR + ยืนยันตัวตน
  *  - เข้าสู่ระบบอยู่แล้ว: ส่ง token มา ไม่ต้องกรอกรหัสผ่านซ้ำ
  *  - ไม่ได้เข้าสู่ระบบ: กรอกรหัสนักศึกษา และรหัสผ่านของตนเอง (เมื่อตั้งค่า checkinAuth = password)
  * ป้องกันเช็คชื่อแทนกัน: รหัสผ่านส่วนตัว, 1 เครื่อง : 1 คน ต่อคาบ, ติดธงอุปกรณ์ผิดปกติ, จำกัดความถี่
@@ -935,7 +945,7 @@ function getLiveSession(token, id) {
 function checkIn(payload) {
   return handle_(function () {
     const d = payload || {};
-    const code = String(d.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    const code = cleanCheckinCode_(d.code);
     const deviceHash = String(d.deviceHash || '').replace(/[^a-f0-9]/gi, '').slice(0, 64);
     const settings = publicSettings_();
     let studentCode = String(d.studentCode || '').trim().replace(/\s/g, '').slice(0, 20);
@@ -945,7 +955,7 @@ function checkIn(payload) {
       studentCode = user.studentCode;
       viaLogin = true;
     }
-    if (code.length !== 6) throw appError_('กรุณากรอกรหัสเช็คชื่อ 6 ตัวที่แสดงบนจอ');
+    if (code.length !== CONFIG.CHECKIN_CODE_LENGTH) throw appError_('กรุณากรอกรหัสเช็คชื่อ ' + CONFIG.CHECKIN_CODE_LENGTH + ' หลักที่แสดงบนจอ');
     if (!/^\d{5,15}$/.test(studentCode)) throw appError_('กรุณากรอกรหัสนักศึกษาให้ถูกต้อง');
     const needPassword = !viaLogin && settings.checkinAuth !== 'code';
     const password = String(d.password || '');
@@ -1007,11 +1017,15 @@ function riskFlags_(allAtt, studentCode, deviceHash) {
   return flags;
 }
 
+function cleanCheckinCode_(v) {
+  return String(v || '').replace(/\D/g, '').slice(0, CONFIG.CHECKIN_CODE_LENGTH);
+}
+
 /** ข้อมูลคาบจากรหัส QR (ไม่มีข้อมูลส่วนบุคคล) — ใช้แสดงก่อนกดยืนยันเช็คชื่อ */
 function getCheckinInfo(code) {
   return handle_(function () {
-    const c = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    if (c.length !== 6) throw appError_('รหัสเช็คชื่อไม่ถูกต้อง');
+    const c = cleanCheckinCode_(code);
+    if (c.length !== CONFIG.CHECKIN_CODE_LENGTH) throw appError_('รหัสเช็คชื่อไม่ถูกต้อง');
     const sessionId = CacheService.getScriptCache().get('qrc:' + c);
     if (!sessionId) throw appError_('รหัสเช็คชื่อหมดอายุ กรุณาสแกน QR ล่าสุดบนจออีกครั้ง');
     const s = findById_('Sessions', sessionId);

@@ -258,7 +258,9 @@ textarea.input { min-height: 90px; resize: vertical; }
 .schedule-mini { width: min(480px, 100%); background: rgba(255, 255, 255, .08); color: #e2f3f0; border-radius: 14px; padding: .9rem 1.1rem; font-size: .9rem; }
 .schedule-mini table { width: 100%; border-collapse: collapse; }
 .schedule-mini td { padding: .25rem .3rem; }
-.code-input { font-family: 'Courier New', monospace; font-size: 1.6rem; letter-spacing: .35em; text-transform: uppercase; text-align: center; font-weight: 700; }
+.code-input { font-family: 'Courier New', monospace; font-size: 2rem; letter-spacing: .5em; text-align: center; font-weight: 700; }
+.remember { display: flex; gap: .5rem; align-items: center; font-size: .9rem; cursor: pointer; }
+.remember input { width: 1.1rem; height: 1.1rem; }
 .result-ok { text-align: center; padding: .5rem 0; }
 .result-ok .big { font-size: 3rem; line-height: 1; }
 .session-info { background: var(--primary-soft); color: var(--primary-2); border-radius: 10px; padding: .7rem .9rem; font-size: .92rem; margin-bottom: 1rem; }
@@ -357,6 +359,8 @@ button.mk { cursor: pointer; }
         <label for="login-password">รหัสผ่าน <span class="req">*</span></label>
         <input id="login-password" class="input" name="password" type="password" autocomplete="current-password" required maxlength="100">
       </div>
+      <label class="remember"><input type="checkbox" id="login-remember" checked> จดจำการเข้าสู่ระบบ 90 วัน</label>
+      <div class="help" style="margin-top:-.4rem">เครื่องสาธารณะ/เครื่องของคนอื่น ให้เอาเครื่องหมายถูกออก และกดออกจากระบบทุกครั้ง</div>
       <div id="login-error" class="form-error" hidden></div>
       <button id="login-submit" class="btn primary block" type="submit">เข้าสู่ระบบ</button>
     </form>
@@ -640,6 +644,7 @@ var STATUS_CLASS = {
   draft: '', published: 'ok', active: 'ok', inactive: 'bad', hidden: 'warn'
 };
 var MARK = { present: 'ม', late: 'ส', absent: 'ข', excused: 'ล' };
+var CODE_LEN = 4; /* ต้องตรงกับ CONFIG.CHECKIN_CODE_LENGTH ใน Code.gs */
 
 /* =========================================================================
  * SERVER CALLS — google.script.run พร้อม Success/Failure Handler + Loading
@@ -725,6 +730,7 @@ function nowLocal() {
   var d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + 'T' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
+function mmss(sec) { sec = Math.max(0, Math.round(sec || 0)); return Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2); }
 function badge(status, label) { return '<span class="badge ' + (STATUS_CLASS[status] || '') + '">' + esc(label || status) + '</span>'; }
 function bar(pct, cls) {
   var v = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -1109,6 +1115,7 @@ VIEWS.live = {
         S.liveLeft = Math.max(0, (S.liveLeft || 0) - 1);
         var c = el('cd');
         if (c) c.style.width = (S.liveLeft / S.meta.qrRotateSeconds * 100) + '%';
+        var ct = el('cd-text'); if (ct) ct.textContent = mmss(S.liveLeft);
       }, 1000));
       var poll = function () {
         if (seq !== S.seq || S.view !== 'live') return;
@@ -1134,7 +1141,7 @@ VIEWS.live = {
       if (d.checkinUrl) { try { svg = QR.svg(d.checkinUrl); } catch (e) { svg = ''; } }
       qr = (svg || '<div class="notice">ยังไม่ได้ตั้งค่า WEB_APP_URL จึงสร้าง QR ไม่ได้ ให้นักศึกษาเปิดหน้าเช็คชื่อแล้วพิมพ์รหัสด้านล่าง</div>') +
         '<div class="muted small">สแกนเพื่อเช็คชื่อ หรือพิมพ์รหัส</div><div class="live-code">' + esc(d.code) + '</div><div class="countdown"><span id="cd" style="width:' + (d.expiresIn / S.meta.qrRotateSeconds * 100) + '%"></span></div>' +
-        '<div class="muted small">รหัสเปลี่ยนทุก ' + S.meta.qrRotateSeconds + ' วินาที</div>';
+        '<div class="muted small">รหัสเปลี่ยนทุก ' + (S.meta.qrRotateSeconds >= 60 ? Math.round(S.meta.qrRotateSeconds / 60) + ' นาที' : S.meta.qrRotateSeconds + ' วินาที') + ' · เหลือ <span id="cd-text">' + mmss(d.expiresIn) + '</span></div>';
     } else {
       qr = '<p>' + badge(s.status, s.statusLabel) + '</p><p class="muted">' + (s.status === 'closed' ? 'ปิดเช็คชื่อแล้ว แก้ไขสถานะรายคนได้ทางขวา' : 'ยังไม่เปิดเช็คชื่อ') + '</p>';
     }
@@ -1246,7 +1253,7 @@ VIEWS.assignments = {
         var per = Object.keys(a.sectionDue || {});
         return (a.dueAt ? dateTimeTH(a.dueAt) : '<span class="muted">-</span>') + per.map(function (k) { return '<div class="cell-sub">กลุ่ม ' + esc(k) + ': ' + dateTimeTH(a.sectionDue[k]) + '</div>'; }).join('') + '<div class="cell-sub">' + esc(a.submissionModeLabel) + (a.allowLate ? ' · รับงานล่าช้า' : '') + '</div>';
       } },
-      { label: 'สถานะ', render: function (a) { return badge(a.status, a.statusLabel) + '<div class="cell-sub">ส่ง ' + a.submittedCount + ' · ให้คะแนน ' + a.gradedCount + ' · เผยแพร่ ' + a.publishedCount + '</div>'; } },
+      { label: 'สถานะ', render: function (a) { return badge(a.status, a.statusLabel) + (a.submissionMode !== 'online' ? ' ' + badge('late', 'ไม่รับไฟล์') : '') + '<div class="cell-sub">ส่ง ' + a.submittedCount + ' · ให้คะแนน ' + a.gradedCount + ' · เผยแพร่ ' + a.publishedCount + '</div>'; } },
       { label: '', render: function (a) { return actionButtons([a.status !== 'draft' && { act: 'grade-open', id: a.id, label: 'ตรวจงาน', cls: 'primary' }, { act: 'assignment-edit', id: a.id, label: 'แก้ไข' }, { act: 'assignment-delete', id: a.id, label: 'ลบ', cls: 'danger' }]); } }
     ], rows, { empty: 'ยังไม่มีงาน' });
   }
@@ -1671,7 +1678,7 @@ VIEWS.myassignments = {
       var last = a.submissions[0];
       var late = a.due && d.now > a.due;
       var state = a.grade ? badge('published', 'ได้ ' + num(a.grade.score) + '/' + num(a.maxScore)) : last ? badge('present', 'ส่งแล้ว ครั้งที่ ' + last.version) + (last.isLate ? ' ' + badge('late', 'ล่าช้า') : '') :
-        a.submissionMode !== 'online' ? badge('', 'ส่งในห้องเรียน') : late ? badge('absent', 'เลยกำหนด') : badge('late', 'ยังไม่ส่ง');
+        a.submissionMode !== 'online' ? badge('', 'ตรวจในห้อง (ไม่ต้องส่งไฟล์)') : late ? badge('absent', 'เลยกำหนด') : badge('late', 'ยังไม่ส่ง');
       return '<div class="assign-card"><div><h3>' + esc(a.code) + ' · ' + esc(a.title) + '</h3><div class="cell-sub">' + esc(a.categoryName) + ' · ' + esc(a.clo) + ' · ' + num(a.maxScore) + ' คะแนน</div>' +
         '<div class="small" style="margin-top:.3rem">กำหนดส่ง: ' + (a.due ? dateTimeTH(a.due) : '-') + (a.status === 'closed' ? ' · ปิดรับงานแล้ว' : '') + '</div></div>' +
         '<div style="text-align:right">' + state + '<div style="margin-top:.5rem"><button class="btn sm primary" type="button" data-act="my-assignment" data-id="' + esc(a.id) + '">ดูรายละเอียด / ส่งงาน</button></div></div></div>';
@@ -1760,7 +1767,7 @@ function showMyAssignment(id) {
   var intro = '<p class="muted small">' + esc(a.categoryName) + ' · ' + esc(a.clo) + ' · ' + num(a.maxScore) + ' คะแนน · กำหนดส่ง ' + (a.due ? dateTimeTH(a.due) : '-') + (a.allowLate ? ' (รับงานล่าช้า)' : '') + (a.groupWork ? ' · งานกลุ่ม' : '') + '</p>' +
     (a.description ? '<div style="white-space:pre-line;margin-bottom:1rem">' + esc(a.description) + '</div>' : '') + grade +
     (history ? '<h3 style="margin:.8rem 0 .3rem;font-size:1rem">ประวัติการส่ง</h3><ul class="list">' + history + '</ul>' : '') +
-    (!canSubmit ? '<p class="muted">' + (a.grade ? 'งานนี้ได้รับคะแนนแล้ว' : a.submissionMode !== 'online' ? 'งานนี้ส่งในห้องเรียน' : a.status === 'closed' ? 'ปิดรับงานแล้ว' : late ? 'เลยกำหนดส่งและไม่รับงานล่าช้า' : '') + '</p>' :
+    (!canSubmit ? '<p class="muted">' + (a.grade ? 'งานนี้ได้รับคะแนนแล้ว' : a.submissionMode !== 'online' ? 'งานนี้อาจารย์ตั้งเป็น "ไม่ต้องส่งไฟล์ผ่านระบบ" (ตรวจในห้อง) — ถ้าต้องส่งไฟล์ ให้แจ้งอาจารย์เปลี่ยนวิธีส่งงาน' : a.status === 'closed' ? 'ปิดรับงานแล้ว' : late ? 'เลยกำหนดส่งและไม่รับงานล่าช้า' : '') + '</p>' :
       '<h3 style="margin:1rem 0 .5rem;font-size:1rem">' + (a.submissions.length ? 'ส่งงานใหม่ (ครั้งที่ ' + (a.submissions[0].version + 1) + ')' : 'ส่งงาน') + '</h3>' +
       (canEdit ? '<p class="muted small">ต้องการแก้ไขงานเดิม (ลบ/เพิ่มไฟล์ แก้ลิงก์) โดยไม่นับเป็นการส่งครั้งใหม่ กดปุ่ม <strong>✏️ แก้ไขงานที่ส่ง</strong> ด้านบน — แก้ได้จนถึงกำหนดส่ง</p>' : '') + (late ? '<div class="notice">เลยกำหนดส่งแล้ว งานจะถูกบันทึกว่าส่งล่าช้า</div>' : '') + members);
   if (!canSubmit) { openModal({ title: a.code + ' · ' + a.title, body: intro, size: 'lg' }); return; }
@@ -1888,12 +1895,12 @@ function editMySubmission(id) {
  * CHECK-IN (สาธารณะ + นักศึกษาที่เข้าสู่ระบบ)
  * ========================================================================= */
 function checkinFormHtml(prefix) {
-  return '<h2>เช็คชื่อเข้าเรียน</h2><p class="muted small">สแกน QR บนจอหน้าห้อง หรือพิมพ์รหัส 6 ตัวที่แสดงใต้ QR</p>' +
+  return '<h2>เช็คชื่อเข้าเรียน</h2><p class="muted small">สแกน QR บนจอหน้าห้อง หรือพิมพ์รหัส ' + CODE_LEN + ' หลักที่แสดงใต้ QR (รหัสเปลี่ยนทุก 5 นาที)</p>' +
     '<div id="' + prefix + '-info"></div>' +
     '<form id="' + prefix + '-form" class="stack" novalidate>' +
     '<div class="field"><label for="' + prefix + '-student">รหัสนักศึกษา <span class="req">*</span></label><input class="input" id="' + prefix + '-student" inputmode="numeric" autocomplete="username" maxlength="15" required></div>' +
     '<div class="field" id="' + prefix + '-pwfield"' + (prefix === 'in' || checkinMode() === 'code' ? ' hidden' : '') + '><label for="' + prefix + '-password">รหัสผ่านของคุณ <span class="req">*</span></label><input class="input" id="' + prefix + '-password" type="password" autocomplete="current-password" maxlength="100"><span class="help">รหัสเดียวกับที่ใช้เข้าสู่ระบบ — ป้องกันไม่ให้ผู้อื่นเช็คชื่อแทน</span></div>' +
-    '<div class="field"><label for="' + prefix + '-code">รหัสเช็คชื่อ 6 ตัว <span class="req">*</span></label><input class="input code-input" id="' + prefix + '-code" maxlength="6" autocomplete="off" autocapitalize="characters" required></div>' +
+    '<div class="field"><label for="' + prefix + '-code">รหัสเช็คชื่อ ' + CODE_LEN + ' หลัก <span class="req">*</span></label><input class="input code-input" id="' + prefix + '-code" maxlength="' + CODE_LEN + '" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" required></div>' +
     '<div class="form-error" id="' + prefix + '-error" hidden></div>' +
     '<button class="btn primary block" type="submit" id="' + prefix + '-submit">เช็คชื่อ</button></form><div id="' + prefix + '-result"></div>';
 }
@@ -1910,28 +1917,28 @@ function bindCheckinForm(prefix, studentCode, code) {
   if (studentCode) { sInput.value = studentCode; sInput.readOnly = true; }
   if (code) cInput.value = code;
   var lookup = function () {
-    var c = cInput.value.trim().toUpperCase();
+    var c = cInput.value.replace(/\D/g, '').slice(0, CODE_LEN);
     cInput.value = c;
-    if (c.length !== 6) { el(prefix + '-info').innerHTML = ''; return; }
+    if (c.length !== CODE_LEN) { el(prefix + '-info').innerHTML = ''; return; }
     serverCall('getCheckinInfo', [c]).then(function (res) {
       var d = res.data;
       el(prefix + '-info').innerHTML = '<div class="session-info"><strong>' + esc(d.courseName) + '</strong><br>กลุ่ม ' + esc(d.sectionCode) + ' · สัปดาห์ ' + d.week + ' · ' + dateTH(d.sessionDate) + ' ' + esc(d.startTime) + ' น. · ' + esc(d.room) + '<br>' + esc(d.title) + '</div>';
       if (prefix !== 'in' && el(prefix + '-pwfield')) el(prefix + '-pwfield').hidden = d.checkinAuth === 'code';
     }).catch(function (err) { el(prefix + '-info').innerHTML = '<div class="form-error" style="margin:0 0 1rem">' + esc(err.message) + '</div>'; });
   };
-  cInput.addEventListener('input', function () { if (cInput.value.trim().length === 6) lookup(); });
+  cInput.addEventListener('input', function () { cInput.value = cInput.value.replace(/\D/g, '').slice(0, CODE_LEN); if (cInput.value.length === CODE_LEN) lookup(); else el(prefix + '-info').innerHTML = ''; });
   if (code) lookup();
   (studentCode ? cInput : sInput).focus();
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var box = el(prefix + '-error');
     box.hidden = true;
-    var payload = { studentCode: sInput.value.trim(), code: cInput.value.trim().toUpperCase(), deviceHash: S.deviceHash };
+    var payload = { studentCode: sInput.value.trim(), code: cInput.value.replace(/\D/g, ''), deviceHash: S.deviceHash };
     var pwField = el(prefix + '-pwfield');
     var needPw = prefix !== 'in' && pwField && !pwField.hidden;
     if (prefix === 'in' && S.token) payload.token = S.token;
     if (needPw) payload.password = el(prefix + '-password').value;
-    var err = !/^\d{5,15}$/.test(payload.studentCode) ? 'กรุณากรอกรหัสนักศึกษาให้ถูกต้อง (ตัวเลข)' : needPw && !payload.password ? 'กรุณากรอกรหัสผ่านของคุณ' : payload.code.length !== 6 ? 'กรุณากรอกรหัสเช็คชื่อ 6 ตัว' : '';
+    var err = !/^\d{5,15}$/.test(payload.studentCode) ? 'กรุณากรอกรหัสนักศึกษาให้ถูกต้อง (ตัวเลข)' : needPw && !payload.password ? 'กรุณากรอกรหัสผ่านของคุณ' : payload.code.length !== CODE_LEN ? 'กรุณากรอกรหัสเช็คชื่อ ' + CODE_LEN + ' หลัก' : '';
     if (err) { box.textContent = err; box.hidden = false; return; }
     withButton(el(prefix + '-submit'), serverCall('checkIn', [payload])).then(function (res) {
       var d = res.data;
@@ -2137,7 +2144,7 @@ function assignmentForm(a) {
     { name: 'maxScore', label: 'คะแนนเต็ม', type: 'number', required: true, min: 0, max: 100, step: '0.5', positive: true },
     { name: 'status', label: 'สถานะ', type: 'select', required: true, options: mapOptions(S.meta.assignmentStatus) },
     { name: 'sections', label: 'มอบหมายให้กลุ่ม (ไม่เลือก = ทุกกลุ่ม)', type: 'checks', options: secOpts, full: true },
-    { name: 'submissionMode', label: 'วิธีส่งงาน', type: 'select', options: mapOptions(S.meta.submissionMode) },
+    { name: 'submissionMode', label: 'วิธีส่งงาน', type: 'select', options: mapOptions(S.meta.submissionMode), help: 'งานที่ให้นักศึกษาแนบไฟล์ส่งระหว่างคาบ ต้องเลือก "ส่งไฟล์/ลิงก์ผ่านระบบ" — ถ้าเลือก "ไม่ต้องส่งไฟล์" นักศึกษาจะไม่เห็นปุ่มส่งงาน' },
     { name: 'allowLate', label: 'รับงานล่าช้า', type: 'select', options: [{ value: 'yes', label: 'รับ (บันทึกว่าล่าช้า)' }, { value: 'no', label: 'ไม่รับหลังกำหนด' }] },
     { name: 'groupWork', label: 'ประเภทงาน', type: 'select', options: [{ value: 'no', label: 'งานเดี่ยว' }, { value: 'yes', label: 'งานกลุ่ม (นักศึกษาเพิ่มเพื่อนในกลุ่มได้)' }] },
     { name: 'maxGroupSize', label: 'สมาชิกสูงสุดต่อกลุ่ม', type: 'number', min: 2, max: 20, step: '1', help: 'ใช้เมื่อเป็นงานกลุ่ม' },
@@ -2607,7 +2614,7 @@ el('login-form').addEventListener('submit', function (e) {
   var username = el('login-username').value.trim();
   var password = el('login-password').value;
   if (!username || !password) { box.textContent = 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน'; box.hidden = false; return; }
-  withButton(el('login-submit'), DEVICE_READY.then(function () { return serverCall('login', [username, password, S.deviceHash]); })).then(function (res) {
+  withButton(el('login-submit'), DEVICE_READY.then(function () { return serverCall('login', [username, password, S.deviceHash, el('login-remember').checked]); })).then(function (res) {
     S.token = res.data.token;
     rememberToken(S.token);
     el('login-password').value = '';
@@ -2758,7 +2765,7 @@ var DEVICE_READY = computeDeviceHash().then(function (h) { S.deviceHash = h; }, 
 serverCall('getPublicInfo', []).then(function (res) { S.publicInfo = res.data; renderPublicSchedule(); }).catch(function () { /* หน้าเข้าสู่ระบบยังใช้งานได้ */ });
 if (google.script.url && google.script.url.getLocation) {
   google.script.url.getLocation(function (loc) {
-    var code = loc && loc.parameter && loc.parameter.checkin ? String(loc.parameter.checkin).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) : '';
+    var code = loc && loc.parameter && loc.parameter.checkin ? String(loc.parameter.checkin).replace(/\D/g, '').slice(0, CODE_LEN) : '';
     var saved = loc && loc.parameter && loc.parameter.s ? String(loc.parameter.s).replace(/[^a-f0-9]/g, '').slice(0, 64) : '';
     if (code && !S.token) { S.startCode = code; showPublicCheckin(code); }
     else if (saved.length === 64 && !S.token) resumeLogin(saved);
