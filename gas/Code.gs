@@ -119,7 +119,7 @@ const CONFIG = {
     Teachers: ['id', 'username', 'password', 'fullName', 'status', 'lastLoginAt', 'createdAt', 'updatedAt'],
     Sections: ['id', 'code', 'name', 'meetingDay', 'startTime', 'endTime', 'room', 'firstDate', 'createdAt', 'updatedAt'],
     Students: ['id', 'studentCode', 'fullName', 'sectionCode', 'program', 'faculty', 'email', 'password', 'mustChange', 'status', 'lastLoginAt', 'createdAt', 'updatedAt'],
-    Sessions: ['id', 'sectionCode', 'week', 'sessionDate', 'startTime', 'endTime', 'room', 'title', 'clo', 'status', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'],
+    Sessions: ['id', 'sectionCode', 'week', 'sessionDate', 'startTime', 'endTime', 'room', 'title', 'clo', 'status', 'openedAt', 'closedAt', 'createdAt', 'updatedAt', 'lateAfter', 'checkinUntil'],
     Attendance: ['id', 'sessionId', 'studentCode', 'status', 'checkinAt', 'method', 'deviceHash', 'note', 'updatedBy', 'updatedAt', 'flags'],
     Assignments: ['id', 'code', 'title', 'description', 'categoryCode', 'maxScore', 'sectionScope', 'dueAt', 'sectionDue', 'submissionMode', 'allowLate', 'status', 'createdBy', 'createdAt', 'updatedAt', 'groupWork', 'maxGroupSize'],
     Submissions: ['id', 'assignmentId', 'studentCode', 'version', 'submittedAt', 'isLate', 'fileIds', 'links', 'note', 'createdAt', 'members', 'editedAt'],
@@ -177,7 +177,7 @@ function setupSystem() {
 }
 
 function ensureSetup_() {
-  if (CacheService.getScriptCache().get('setup:v5')) return;
+  if (CacheService.getScriptCache().get('setup:v6')) return;
   runSetup_();
 }
 
@@ -189,7 +189,7 @@ function runSetup_() {
     ensureDefaultSections_();
     Object.keys(CONFIG.FOLDERS).forEach(function (key) { subFolder_(key); });
   });
-  CacheService.getScriptCache().put('setup:v5', '1', 21600);
+  CacheService.getScriptCache().put('setup:v6', '1', 21600);
 }
 
 function assertConfigured_() {
@@ -809,7 +809,8 @@ function sessionView_(s) {
   return {
     id: s.id, sectionCode: s.sectionCode, week: s.week, sessionDate: s.sessionDate, startTime: s.startTime, endTime: s.endTime, room: s.room,
     title: s.title, clo: s.clo, status: s.status, statusLabel: CONFIG.SESSION_STATUS[s.status] || s.status,
-    isExam: CONFIG.EXAM_WEEKS.indexOf(s.week) >= 0, openedAt: s.openedAt, closedAt: s.closedAt
+    isExam: CONFIG.EXAM_WEEKS.indexOf(s.week) >= 0, openedAt: s.openedAt, closedAt: s.closedAt,
+    lateAfter: s.lateAfter || '', checkinUntil: s.checkinUntil || '', lateCutoff: lateCutoff_(s)
   };
 }
 
@@ -839,19 +840,21 @@ function updateSession(token, data) {
   });
 }
 
-function openSession(token, id) {
+function openSession(token, id, rules) {
   return handle_(function () {
     const user = auth_(token, TEACHERS_);
+    const r = rules ? checkinRules_(rules) : null;
     return withLock_(function () {
       const cur = findById_('Sessions', id);
       if (!cur) throw appError_('ไม่พบคาบเรียน');
       if (cur.status === 'cancelled') throw appError_('คาบนี้ถูกตั้งเป็นงดสอน');
       const patch = { status: 'open', updatedAt: now_() };
+      if (r) { patch.lateAfter = r.lateAfter; patch.checkinUntil = r.checkinUntil; }
       if (!cur.openedAt) patch.openedAt = now_();
       patch.closedAt = '';
       updateRow_('Sessions', cur, patch);
       rotateCode_(cur.id, true);
-      audit_(user, 'open', 'Session', cur.id, 'เปิดเช็คชื่อ กลุ่ม ' + cur.sectionCode + ' สัปดาห์ ' + cur.week);
+      audit_(user, 'open', 'Session', cur.id, 'เปิดเช็คชื่อ กลุ่ม ' + cur.sectionCode + ' สัปดาห์ ' + cur.week + (r ? ' · ' + rulesText_(r) : ''));
       return ok_({ id: cur.id }, 'เปิดเช็คชื่อแล้ว');
     });
   });
@@ -931,7 +934,7 @@ function getLiveSession(token, id) {
     const base = appUrl_();
     return ok_({
       session: sessionView_(s), code: qr ? qr.code : '', expiresIn: qr ? qr.expiresIn : 0,
-      checkinUrl: qr && base ? base + '?checkin=' + qr.code : '', roster: roster, counts: counts, serverTime: now_()
+      checkinUrl: qr && base ? base + '?checkin=' + qr.code : '', roster: roster, counts: counts, serverTime: now_(), checkinExpired: checkinClosed_(s)
     });
   });
 }
@@ -970,6 +973,7 @@ function checkIn(payload) {
     return withLock_(function () {
       const s = findById_('Sessions', sessionId);
       if (!s || s.status !== 'open') throw appError_('คาบนี้ปิดเช็คชื่อแล้ว');
+      if (checkinClosed_(s)) throw appError_('หมดเวลาเช็คชื่อแล้ว (ปิดรับ ' + s.checkinUntil + ' น.) กรุณาแจ้งอาจารย์');
       const st = readTable_('Students').rows.filter(function (x) { return x.studentCode === studentCode; })[0];
       if (!st || st.status !== 'active') throw appError_(needPassword ? 'รหัสนักศึกษาหรือรหัสผ่านไม่ถูกต้อง' : 'ไม่พบรหัสนักศึกษานี้ในรายวิชา');
       if (needPassword) {
@@ -997,7 +1001,7 @@ function checkIn(payload) {
       }
       const flags = riskFlags_(allAtt, studentCode, deviceHash);
       const nowStr = now_();
-      const status = isLate_(s) ? 'late' : 'present';
+      const status = statusAt_(s, nowStr);
       const rec = { id: newId_('ATT'), sessionId: s.id, studentCode: studentCode, status: status, checkinAt: nowStr, method: 'qr', deviceHash: deviceHash, note: '', updatedBy: studentCode, updatedAt: nowStr, flags: flags.join(',') };
       insertRows_('Attendance', [rec]);
       audit_({ username: studentCode }, flags.length ? 'checkin_flagged' : 'checkin', 'Attendance', rec.id, 'กลุ่ม ' + s.sectionCode + ' สัปดาห์ ' + s.week + ' ' + status + (flags.length ? ' ⚠ ' + flags.map(function (f) { return CONFIG.RISK_FLAGS[f]; }).join(', ') : ''));
@@ -1030,8 +1034,9 @@ function getCheckinInfo(code) {
     if (!sessionId) throw appError_('รหัสเช็คชื่อหมดอายุ กรุณาสแกน QR ล่าสุดบนจออีกครั้ง');
     const s = findById_('Sessions', sessionId);
     if (!s || s.status !== 'open') throw appError_('คาบนี้ปิดเช็คชื่อแล้ว');
+    if (checkinClosed_(s)) throw appError_('หมดเวลาเช็คชื่อแล้ว (ปิดรับ ' + s.checkinUntil + ' น.) กรุณาแจ้งอาจารย์');
     const settings = publicSettings_();
-    return ok_({ week: s.week, sectionCode: s.sectionCode, title: s.title, sessionDate: s.sessionDate, startTime: s.startTime, room: s.room, courseName: settings.courseName, checkinAuth: settings.checkinAuth });
+    return ok_({ lateCutoff: lateCutoff_(s), week: s.week, sectionCode: s.sectionCode, title: s.title, sessionDate: s.sessionDate, startTime: s.startTime, room: s.room, courseName: settings.courseName, checkinAuth: settings.checkinAuth });
   });
 }
 
@@ -1041,12 +1046,76 @@ function rateLimit_(cache, key) {
   cache.put(key, String(n + 1), 60);
 }
 
-function isLate_(s) {
+/** ตรวจค่าที่อาจารย์ตั้ง: lateMode = time (สายหลังเวลา lateAfter) | none (ไม่นับสาย) | default (เวลาเริ่มคาบ + lateMinutes) */
+function checkinRules_(d) {
+  const mode = String(d.lateMode || 'default');
+  const hhmm = function (v, label) {
+    const t = String(v || '').trim();
+    if (!t) return '';
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) throw appError_(label + ' ต้องอยู่ในรูปแบบ ชั่วโมง:นาที เช่น 13:15');
+    return t;
+  };
+  let lateAfter = '';
+  if (mode === 'none') lateAfter = 'none';
+  else if (mode === 'time') { lateAfter = hhmm(d.lateAfter, 'เวลาที่เริ่มนับว่าสาย'); if (!lateAfter) throw appError_('กรุณาเลือกเวลาที่เริ่มนับว่าสาย'); }
+  else if (mode !== 'default') throw appError_('รูปแบบการนับสายไม่ถูกต้อง');
+  const checkinUntil = hhmm(d.checkinUntil, 'เวลาปิดรับเช็คชื่อ');
+  if (checkinUntil && lateAfter && lateAfter !== 'none' && checkinUntil < lateAfter) throw appError_('เวลาปิดรับเช็คชื่อต้องไม่ก่อนเวลาที่เริ่มนับสาย');
+  return { lateAfter: lateAfter, checkinUntil: checkinUntil };
+}
+
+function rulesText_(r) {
+  return (r.lateAfter === 'none' ? 'ไม่นับสาย' : r.lateAfter ? 'สายหลัง ' + r.lateAfter : 'สายตามค่าเริ่มต้น') + (r.checkinUntil ? ' · ปิดรับ ' + r.checkinUntil : '');
+}
+
+/** เวลา HH:mm ที่เช็คชื่อหลังจากนั้นถือว่าสาย ('' = ไม่นับสาย) */
+function lateCutoff_(s) {
+  if (s.lateAfter === 'none') return '';
+  if (s.lateAfter) return s.lateAfter;
   const lateMinutes = Number(publicSettings_().lateMinutes) || 15;
-  const p = s.sessionDate.split('-').map(Number);
-  const t = s.startTime.split(':').map(Number);
-  const startMs = Date.UTC(p[0], p[1] - 1, p[2], t[0] - CONFIG.UTC_OFFSET_HOURS, t[1]);
-  return Date.now() > startMs + lateMinutes * 60000;
+  const t = String(s.startTime || '00:00').split(':').map(Number);
+  const m = Math.min(23 * 60 + 59, t[0] * 60 + t[1] + lateMinutes);
+  return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2);
+}
+
+/** สถานะจากเวลาเช็คชื่อ (yyyy-MM-dd HH:mm:ss) — สายเมื่อเลยนาทีที่กำหนด */
+function statusAt_(s, checkinAt) {
+  const cut = lateCutoff_(s);
+  if (!cut) return 'present';
+  return String(checkinAt) > s.sessionDate + ' ' + cut + ':59' ? 'late' : 'present';
+}
+
+function checkinClosed_(s) {
+  return !!s.checkinUntil && now_() > s.sessionDate + ' ' + s.checkinUntil + ':59';
+}
+
+/** อาจารย์ตั้ง/เปลี่ยนเวลานับสายและเวลาปิดรับเช็คชื่อ (recalc = คำนวณสถานะมา/สายใหม่ให้คนที่เช็คชื่อด้วย QR แล้ว) */
+function setCheckinRules(token, data) {
+  return handle_(function () {
+    const user = auth_(token, TEACHERS_);
+    const d = data || {};
+    const r = checkinRules_(d);
+    return withLock_(function () {
+      const cur = findById_('Sessions', d.id);
+      if (!cur) throw appError_('ไม่พบคาบเรียน');
+      updateRow_('Sessions', cur, { lateAfter: r.lateAfter, checkinUntil: r.checkinUntil, updatedAt: now_() });
+      const s = findById_('Sessions', cur.id);
+      let changed = 0;
+      if (d.recalc) {
+        const stamp = now_();
+        const rows = readTable_('Attendance').rows.map(function (a) {
+          if (a.sessionId !== s.id || a.method !== 'qr' || (a.status !== 'present' && a.status !== 'late')) return a;
+          const next = statusAt_(s, a.checkinAt);
+          if (next === a.status) return a;
+          changed += 1;
+          return Object.assign({}, a, { status: next, updatedBy: user.username, updatedAt: stamp });
+        });
+        if (changed) rewriteTable_('Attendance', rows);
+      }
+      audit_(user, 'checkin_rules', 'Session', s.id, rulesText_(r) + (d.recalc ? ' · ปรับสถานะ ' + changed + ' คน' : ''));
+      return ok_({ session: sessionView_(s), changed: changed }, 'บันทึกเวลาเช็คชื่อแล้ว' + (d.recalc ? ' · ปรับสถานะมา/สายใหม่ ' + changed + ' คน' : ''));
+    });
+  });
 }
 
 function maskName_(name) {
@@ -2408,7 +2477,7 @@ function ss_() {
 function sheet_(name) {
   const sh = ss_().getSheetByName(name);
   if (!sh) {
-    CacheService.getScriptCache().remove('setup:v5');
+    CacheService.getScriptCache().remove('setup:v6');
     throw appError_('ไม่พบชีต "' + name + '" กรุณาให้อาจารย์เข้าสู่ระบบใหม่เพื่อสร้างชีตอัตโนมัติ');
   }
   return sh;
