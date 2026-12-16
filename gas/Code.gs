@@ -1333,19 +1333,31 @@ function saveAssignment(token, data) {
   });
 }
 
-function deleteAssignment(token, id) {
+/**
+ * ลบงาน — ถ้ามีการส่งงาน/คะแนนแล้ว ต้องส่ง force = true (ยืนยันจากอาจารย์)
+ * จะลบงานที่ส่ง ความคิดเห็น คะแนน และย้ายไฟล์งานของนักศึกษาใน Drive ไปถังขยะ (กู้คืนได้ใน Drive 30 วัน)
+ */
+function deleteAssignment(token, id, force) {
   return handle_(function () {
     const user = auth_(token, TEACHERS_);
     return withLock_(function () {
       const cur = findById_('Assignments', id);
       if (!cur) throw appError_('ไม่พบงาน');
-      if (readTable_('Submissions').rows.some(function (s) { return s.assignmentId === cur.id; }) || readTable_('Grades').rows.some(function (g) { return g.assignmentId === cur.id && g.score !== ''; })) {
-        throw appError_('งานนี้มีการส่งงานหรือให้คะแนนแล้ว ให้เปลี่ยนสถานะเป็น "ปิดรับงาน" แทนการลบ');
+      const subs = readTable_('Submissions').rows.filter(function (s) { return s.assignmentId === cur.id; });
+      const graded = readTable_('Grades').rows.filter(function (g) { return g.assignmentId === cur.id && g.score !== ''; });
+      if ((subs.length || graded.length) && force !== true) {
+        throw appError_('งานนี้มีการส่งงาน ' + subs.length + ' ครั้ง และให้คะแนนแล้ว ' + graded.length + ' คน กรุณายืนยันการลบอีกครั้ง', 'CONFIRM_REQUIRED');
       }
+      const files = readTable_('Files').rows;
+      const mine = files.filter(function (f) { return f.assignmentId === cur.id; });
+      mine.forEach(function (f) { trashDriveFile_(f.driveId); });
+      if (mine.length) rewriteTable_('Files', files.filter(function (f) { return f.assignmentId !== cur.id; }));
+      if (subs.length) deleteWhere_('Submissions', function (s) { return s.assignmentId === cur.id; });
+      deleteWhere_('Comments', function (c) { return c.assignmentId === cur.id; });
       deleteWhere_('Grades', function (g) { return g.assignmentId === cur.id; });
       deleteWhere_('Assignments', function (a) { return a.id === cur.id; });
-      audit_(user, 'delete', 'Assignment', cur.id, cur.code + ' ' + cur.title);
-      return ok_({ id: cur.id }, 'ลบงานแล้ว');
+      audit_(user, 'delete', 'Assignment', cur.id, cur.code + ' ' + cur.title + (subs.length || graded.length ? ' (ลบงานที่ส่ง ' + subs.length + ' · คะแนน ' + graded.length + ' · ไฟล์ ' + mine.length + ')' : ''));
+      return ok_({ id: cur.id, submissions: subs.length, grades: graded.length, files: mine.length }, 'ลบงาน ' + cur.code + ' แล้ว' + (mine.length ? ' (ไฟล์ ' + mine.length + ' ไฟล์ถูกย้ายไปถังขยะใน Drive)' : ''));
     });
   });
 }

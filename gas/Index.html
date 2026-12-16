@@ -197,7 +197,7 @@ textarea.input { min-height: 90px; resize: vertical; }
 .modal-close { border: 0; background: var(--surface-2); width: 34px; height: 34px; border-radius: 9px; cursor: pointer; font-size: 1.1rem; flex: none; }
 .modal-body { padding: 1.2rem 1.25rem; overflow-y: auto; }
 .modal-foot { padding: .9rem 1.25rem; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: .5rem; flex-wrap: wrap; }
-.confirm-text { font-size: 1rem; margin: 0; }
+.confirm-text { font-size: 1rem; margin: 0; white-space: pre-line; }
 
 /* ---------- Toast ---------- */
 .toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 220; display: flex; flex-direction: column; gap: .5rem; max-width: min(380px, calc(100vw - 2rem)); }
@@ -2547,7 +2547,13 @@ var ACTIONS = {
   'student-delete': function (t) { var s = item('student', t.getAttribute('data-id')); if (s) confirmAndRun('ลบนักศึกษา ' + s.studentCode + ' ' + s.fullName + '?', t, 'deleteStudent', [s.id]); },
   'assignment-new': function () { assignmentForm(null); },
   'assignment-edit': function (t) { var a = item('assignment', t.getAttribute('data-id')); if (a) assignmentForm(a); },
-  'assignment-delete': function (t) { var a = item('assignment', t.getAttribute('data-id')); if (a) confirmAndRun('ลบงาน ' + a.code + ' ' + a.title + '?', t, 'deleteAssignment', [a.id], function () { S.data.assignments = null; refreshView(); }); },
+  'assignment-delete': function (t) {
+    var a = item('assignment', t.getAttribute('data-id'));
+    if (!a) return;
+    var used = a.submittedCount || a.gradedCount;
+    var msg = used ? '⚠️ ลบงาน ' + a.code + ' ' + a.title + '?\n\nงานนี้มีนักศึกษาส่งแล้ว ' + a.submittedCount + ' คน และให้คะแนนแล้ว ' + a.gradedCount + ' คน การลบจะลบงานที่ส่ง ความคิดเห็น และคะแนนทั้งหมดของงานนี้ออกจากสมุดคะแนน ไฟล์งานใน Drive จะถูกย้ายไปถังขยะ (กู้คืนได้ใน Google Drive ภายใน 30 วัน) — ลบแล้วกู้ข้อมูลในระบบคืนไม่ได้' : 'ลบงาน ' + a.code + ' ' + a.title + '?';
+    confirmAndRun(msg, t, 'deleteAssignment', [a.id, !!used], function () { S.data.assignments = null; S.dataKey = {}; refreshView(); });
+  },
   'grade-open': function (t) { navigate('grading', { id: t.getAttribute('data-id') }); },
   'material-new': function (t) { materialForm(null, t.getAttribute('data-week')); },
   'material-edit': function (t) { var m = item('material', t.getAttribute('data-id')); if (m) materialForm(m); },
